@@ -20,7 +20,10 @@ static const char *NTP_SERVERS[] = {
 };
 static constexpr uint8_t NTP_SERVER_COUNT = sizeof(NTP_SERVERS) / sizeof(NTP_SERVERS[0]);
 
-static constexpr uint32_t CONNECT_TIMEOUT_MS = 15000; // łączenie z Wi-Fi
+static constexpr uint32_t CONNECT_TIMEOUT_MS = 30000; // łączenie z Wi-Fi
+// Rdzeń ponawia nieudane łączenie tylko raz (auto-reconnect jest wyłączony),
+// a router potrafi odrzucić pierwsze próby po nagłym restarcie płytki
+static constexpr uint32_t CONNECT_RETRY_MS = 1000;
 static constexpr uint32_t NTP_TIMEOUT_MS = 25000;     // oczekiwanie na NTP
 // SNTP w rdzeniu wysyła pierwsze zapytanie z losowym opóźnieniem do 5 s,
 // a do kolejnego serwera przechodzi dopiero po 15 s bez odpowiedzi -
@@ -28,7 +31,7 @@ static constexpr uint32_t NTP_TIMEOUT_MS = 25000;     // oczekiwanie na NTP
 // (restart SNTP zawsze zaczyna od serwera nr 0).
 static constexpr uint32_t NTP_RETRY_MS = 7000;
 static constexpr uint32_t RESYNC_INTERVAL_MS = 6 * 3600000UL; // po udanej
-static constexpr uint32_t RETRY_INTERVAL_MS = 30 * 60000UL;   // po nieudanej
+static constexpr uint32_t RETRY_INTERVAL_MS = 10 * 60000UL;   // po nieudanej (= następny pakiet)
 // Opóźnienie startu synchronizacji po odebraniu pakietu
 static constexpr uint32_t SYNC_DELAY_MS = 3000;
 
@@ -44,12 +47,30 @@ static uint32_t ntpRequest = 0;
 static uint32_t lastAttempt = 0;
 static bool lastOk = false;
 static volatile bool ntpDone = false;
+static volatile uint8_t wifiReason = 0; // powód rozłączenia (0 = brak nowego)
+static uint8_t lastReason = 0;          // ostatni powód w bieżącej próbie
+static uint32_t disconnectedAt = 0;     // 0 = nie czekamy na ponowienie
 static bool booting = false; // pierwsza synchronizacja - postęp na ekranie
 static uint8_t ntpFirst = 0; // od którego serwera zaczyna bieżące zapytanie
 
 static void bootResult(const char *text, BootState st) {
   if (booting)
     displayBootResult(text, st);
+}
+
+// Wywoływane z zadania zdarzeń sieciowych
+static void onWifiDisconnected(arduino_event_id_t, arduino_event_info_t info) {
+  wifiReason = info.wifi_sta_disconnected.reason;
+}
+
+// Jakie sieci 2,4 GHz słyszy płytka - czy nasza w ogóle nadaje w tym paśmie
+static void printNetworks() {
+  int n = WiFi.scanNetworks();
+  Serial.printf("[CZAS] Widoczne sieci 2,4 GHz: %d\n", n);
+  for (int i = 0; i < n; i++)
+    Serial.printf("[CZAS]   \"%s\" kanal %d, %d dBm\n", WiFi.SSID(i).c_str(),
+                  (int)WiFi.channel(i), (int)WiFi.RSSI(i));
+  WiFi.scanDelete();
 }
 
 static void onNtpSync(struct timeval *) { ntpDone = true; }
@@ -82,6 +103,8 @@ static void startSync() {
   }
   attemptStart = lastAttempt = millis();
   ntpDone = false;
+  wifiReason = lastReason = 0;
+  disconnectedAt = 0;
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   state = State::Connecting;
 }
@@ -109,12 +132,29 @@ static void step() {
   if (state == State::Idle)
     return;
   uint32_t now = millis();
+  if (uint8_t reason = wifiReason) {
+    wifiReason = 0;
+    if (state == State::Connecting && reason != WIFI_REASON_ASSOC_LEAVE) {
+      lastReason = reason;
+      disconnectedAt = now;
+      Serial.printf("[CZAS] Wi-Fi: proba nieudana, powod %u (%s)\n", reason,
+                    WiFi.disconnectReasonName((wifi_err_reason_t)reason));
+    }
+  }
   if ((state == State::Connecting && now - attemptStart > CONNECT_TIMEOUT_MS) ||
       (state == State::WaitNtp && now - ntpStart > NTP_TIMEOUT_MS)) {
     Serial.println(state == State::Connecting ? "[CZAS] Brak polaczenia z Wi-Fi"
                                               : "[CZAS] Brak odpowiedzi serwera NTP");
-    bootResult(state == State::Connecting ? "brak polaczenia" : "brak odpowiedzi",
+    const bool noWifi = state == State::Connecting;
+    bootResult(!noWifi ? "brak odpowiedzi"
+               : lastReason == WIFI_REASON_NO_AP_FOUND ? "nie widac sieci"
+                                                       : "brak polaczenia",
                BootState::Error);
+    if (noWifi && booting) { // skan trwa kilka sekund - tylko przy starcie
+      WiFi.disconnect(false, false);
+      delay(100);
+      printNetworks();
+    }
     finish(false);
     return;
   }
@@ -130,6 +170,10 @@ static void step() {
     requestNtp();
     ntpStart = ntpRequest = now;
     state = State::WaitNtp;
+  } else if (state == State::Connecting && disconnectedAt &&
+             now - disconnectedAt > CONNECT_RETRY_MS) {
+    disconnectedAt = 0;
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   } else if (state == State::WaitNtp && ntpDone) {
     finish(true);
   } else if (state == State::WaitNtp && now - ntpRequest > NTP_RETRY_MS) {
@@ -145,6 +189,7 @@ void timeSyncBegin() {
   tzset();
   WiFi.persistent(false);     // nie zapisuj danych sieci we flash
   WiFi.setAutoReconnect(false); // po rozłączeniu zostań na kanale ESP-NOW
+  WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   sntp_set_time_sync_notification_cb(onNtpSync);
   // Serwer NTP podany przez DHCP routera nie może nadpisać naszej listy
   // (bywa nieosiągalny, np. adres samego routera bez usługi NTP).

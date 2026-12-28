@@ -46,7 +46,7 @@ Urządzenie odbiera przez ESP-NOW pakiety JSON wysyłane przez nadajnik
   flash ESP (LittleFS), ze znacznikiem czasu z NTP – patrz
   [Historia odczytów](#historia-odczytów).
 - Kalibracja dotyku przy pierwszym uruchomieniu (zapisywana w NVS);
-  ponowną kalibrację wymusza przytrzymanie ekranu przez pierwsze 1,5 s
+  ponowną kalibrację wymusza przytrzymanie ekranu przez pierwsze 3 s (pasek postępu)
   (napis *Przytrzymaj ekran, aby skalibrować dotyk*).
 - Ekran startowy z listą kroków i ich wynikami: połączenie Wi-Fi, pobranie
   czasu NTP (z licznikiem sekund), wczytanie historii, uruchomienie ESP-NOW.
@@ -82,23 +82,25 @@ każdy ma własny CS.
 | Podświetlenie    | 27   | PWM (kanał 7, 12 kHz)                                   |
 | CS dotyku        | 33   | 2,5 MHz                                                 |
 | IRQ dotyku       | 36   | nieużywany (`PIN_TOUCH_IRQ = -1`), dotyk odpytywany     |
-| Fotorezystor     | 34   | ADC1_CH6, tylko wejście                                 |
+| Fotorezystor     | 35   | ADC1_CH7, tylko wejście (zewnętrzny dzielnik)           |
 | Dioda RGB        | 4/16/17 | R/G/B, aktywna stanem niskim – gaszona przy starcie  |
 
 ### Fotorezystor
 
-Płytka ma fotorezystor na **GPIO 34** (ADC1 – ADC2 nie działa przy
-włączonym Wi-Fi). Pin nie został jeszcze sprawdzony na tej płytce (patrz
-README projektu CYD), a progi `LIGHT_DARK_MV`/`LIGHT_BRIGHT_MV`
-(300–2600 mV) dobrano dla dawnego dzielnika GL5528 + 10 kΩ, więc na CYD
-mogą wymagać korekty.
+Fotorezystor jest podłączony do **GPIO 35** (ADC1_CH7 – ADC2 nie działa
+przy włączonym Wi-Fi) jako dzielnik napięcia: fotorezystor do 3,3 V,
+rezystor 10 kΩ do GND, środek dzielnika do GPIO 35. GPIO 35 jest tylko
+wejściem i nie ma wewnętrznych rezystorów podciągających, więc rezystor
+dzielnika jest konieczny. Progi `LIGHT_DARK_MV`/`LIGHT_BRIGHT_MV`
+(300–2600 mV) dobrano dla GL5528 + 10 kΩ.
 
 W trybie *Auto* do poziomu bazowego z suwaka dodawana jest korekta: przy
-napięciu w połowie zakresu `LIGHT_DARK_MV`..`LIGHT_BRIGHT_MV` zerowa, przy
-`LIGHT_DARK_MV` i poniżej ok. −48 %, przy `LIGHT_BRIGHT_MV` i powyżej
-ok. +48 % (`AUTO_SWING`). Kod zakłada, że więcej światła daje wyższe
-napięcie; jeśli na tej płytce jest odwrotnie, auto-jasność zadziała
-w drugą stronę. Stałe są w `src/display.cpp`; bieżące napięcie i korektę
+napięciu w połowie zakresu `LIGHT_DARK_MV`..`LIGHT_BRIGHT_MV` zerowa,
+poniżej połowy jasność schodzi liniowo do 5 % (`AUTO_MIN`) przy
+`LIGHT_DARK_MV` i niżej – niezależnie od poziomu suwaka – a przy
+`LIGHT_BRIGHT_MV` i powyżej wynosi ok. +48 % (`AUTO_SWING`). Kod zakłada, że więcej światła daje wyższe
+napięcie; przy odwrotnym dzielniku (fotorezystor do GND) ustaw
+`LIGHT_INVERTED = true`. Stałe są w `src/display.cpp`; bieżące napięcie i korektę
 pokazuje wiersz *Czujnik światła* na ekranie informacji.
 
 ### Pamięć RAM (brak PSRAM)
@@ -170,9 +172,9 @@ przestawia radio na kanał routera. Dlatego odbiornik łączy się z Wi-Fi
 tylko na czas synchronizacji (kilka sekund), potem rozłącza się i wraca na
 kanał ESP-NOW; między synchronizacjami czas odmierza zegar ESP.
 
-- Synchronizacja przy starcie, przed uruchomieniem ESP-NOW (maks. ok. 40 s:
-  do 15 s na połączenie z Wi-Fi i do 25 s na odpowiedź NTP, zapytanie
-  ponawiane co 7 s), potem co 6 h; po nieudanej próbie ponowienie co 30 min.
+- Synchronizacja przy starcie, przed uruchomieniem ESP-NOW (maks. ok. 55 s:
+  do 30 s na połączenie z Wi-Fi (z ponawianiem) i do 25 s na odpowiedź NTP, zapytanie
+  ponawiane co 7 s), potem co 6 h; po nieudanej próbie ponowienie przy następnym pakiecie (co 15 min).
 - Kolejne synchronizacje startują 3 s po odebraniu pakietu (`SYNC_DELAY_MS`) –
   do następnego zostaje 15 min, więc żaden odczyt nie przepada.
 - Zegar nadajnika: w odpowiedzi na każdy pakiet odbiornik od razu (jeszcze
@@ -249,7 +251,7 @@ użytkownika do grupy `dialout` (`sudo usermod -aG dialout $USER`).
 
 | Akcja                                        | Efekt                                 |
 |----------------------------------------------|---------------------------------------|
-| Przytrzymanie ekranu przy pierwszym napisie (1,5 s) | Ponowna kalibracja dotyku      |
+| Przytrzymanie ekranu przy pierwszym napisie (3 s)   | Ponowna kalibracja dotyku      |
 | Przycisk na dolnym pasku                     | Przełączenie ekranu: *Odczyty*, *Temp.*, *Wilg.*, *Cisn.*, *Info* |
 | Przeciąganie po suwaku (ekran *Info*)        | Zmiana bazowego poziomu jasności      |
 | Przycisk *Auto* (ekran *Info*)               | Włączenie/wyłączenie jasności automatycznej |

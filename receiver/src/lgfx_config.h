@@ -18,8 +18,9 @@
 //  Dotyk CS       33
 //  Dotyk IRQ      36   (nieużywany - dotyk odpytywany)
 //
-// Fotorezystor płytki na GPIO 34 (ADC1_CH6, tylko wejście). ADC2 nie
-// działa przy włączonym Wi-Fi (synchronizacja NTP) - pin musi być z ADC1.
+// Fotorezystor (zewnętrzny dzielnik napięcia) na GPIO 35 (ADC1_CH7, tylko
+// wejście, bez wewnętrznych pull-upów). ADC2 nie działa przy włączonym
+// Wi-Fi (synchronizacja NTP) - pin musi być z ADC1.
 // Dioda RGB (4/16/17, aktywna stanem niskim) jest gaszona przy starcie.
 
 #define LGFX_USE_V1
@@ -34,7 +35,7 @@
 #define PIN_TFT_BL 27
 #define PIN_TOUCH_CS 33
 #define PIN_TOUCH_IRQ -1 // 36
-#define PIN_LDR 34 // fotorezystor (ADC1_CH6)
+#define PIN_LDR 35 // fotorezystor (ADC1_CH7)
 #define PIN_LED_R 4
 #define PIN_LED_G 16
 #define PIN_LED_B 17

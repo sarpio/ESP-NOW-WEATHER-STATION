@@ -11,6 +11,8 @@
 static const char *PATH = "/history.bin";
 static constexpr uint32_t MAGIC = 0x54534948; // "HIST"
 static constexpr uint16_t HISTORY_VERSION = 1;
+// Ten sam odczyt w tylu sekundach od poprzedniego = powtórzony pakiet
+static constexpr uint32_t DUPLICATE_S = 10;
 
 struct Header {
   uint32_t magic;
@@ -235,11 +237,28 @@ void historyAdd(const SensorData &d) {
     e.rssi = (int8_t)constrain(d.rssi, -128, 127);
   }
 
+  // Nadajnik ponawia pakiet, gdy nie dotrze do niego potwierdzenie - ta sama
+  // ramka przychodzi wtedy drugi raz (różni się najwyżej RSSI)
+  static HistoryEntry last;
+  static bool haveLast = false;
+  if (haveLast) {
+    HistoryEntry prev = last;
+    prev.rssi = e.rssi;
+    if (sameReading(prev, e) &&
+        (prev.flags & HF_UPTIME) == (e.flags & HF_UPTIME) &&
+        e.time - prev.time <= DUPLICATE_S) {
+      Serial.println("[HIST] Pominieto powtorzony pakiet");
+      return;
+    }
+  }
+
   if (!file.seek(slotOffset(hdr.head)) ||
       file.write((const uint8_t *)&e, sizeof(e)) != sizeof(e)) {
     Serial.println("[HIST] Blad zapisu do pliku historii");
     return;
   }
+  last = e;
+  haveLast = true;
   hdr.head = (hdr.head + 1) % HISTORY_SIZE;
   if (hdr.count < HISTORY_SIZE)
     hdr.count++;
