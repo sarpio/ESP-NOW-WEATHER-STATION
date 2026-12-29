@@ -22,8 +22,12 @@ Urządzenie odbiera przez ESP-NOW pakiety JSON wysyłane przez nadajnik
 - Stopka: czas od ostatniego odczytu, licznik pakietów, RSSI.
 - Po restarcie ekran od razu pokazuje ostatni odczyt z historii (z wiekiem
   liczonym ze znacznika czasu, a bez niego – *przed restartem*).
-- Dolny pasek z 5 przyciskami przełączającymi ekrany: *ODCZYTY*, *TEMP*,
-  *WILG*, *CIŚN*, *INFO*.
+- Dolny pasek z 6 przyciskami przełączającymi ekrany: *ODCZYTY*, *TEMP*,
+  *WILG*, *CIŚN*, *INFO*, *ZEGAR*.
+- Zegar stołowy: godzina i minuty na cały ekran (dwukropek płynnie pulsuje,
+  okres `COLON_PERIOD_MS` w `src/display.cpp`), pod nimi symbol termometru
+  i temperatura (przygaszona, gdy odczyt jest nieaktualny). Dotknięcie ekranu
+  wraca do poprzedniego widoku. Bez czasu z NTP widać `--:--`.
 - Wykresy dobowe (ostatnie 24 h z historii) temperatury, wilgotności
   i ciśnienia: oś czasu kończy się na najbliższej pełnej godzinie, siatka
   co 1 h (opis co 2 h, o północy data); oś wartości z siatką co 1 °C / 1 % /
@@ -262,7 +266,8 @@ użytkownika do grupy `dialout` (`sudo usermod -aG dialout $USER`).
 | Akcja                                        | Efekt                                 |
 |----------------------------------------------|---------------------------------------|
 | Przytrzymanie ekranu przy pierwszym napisie (3 s)   | Ponowna kalibracja dotyku      |
-| Przycisk na dolnym pasku                     | Przełączenie ekranu: *ODCZYTY*, *TEMP*, *WILG*, *CIŚN*, *INFO* |
+| Przycisk na dolnym pasku                     | Przełączenie ekranu: *ODCZYTY*, *TEMP*, *WILG*, *CIŚN*, *INFO*, *ZEGAR* |
+| Dotknięcie ekranu zegara                     | Powrót do poprzedniego ekranu         |
 | Przeciąganie po suwaku (ekran *Info*)        | Zmiana bazowego poziomu jasności      |
 | Przytrzymanie przycisku *KALIBRACJA* przez 1 s (ekran *Info*) | Ponowna kalibracja dotyku |
 | Przycisk *Auto* (ekran *Info*)               | Włączenie/wyłączenie jasności automatycznej |

@@ -18,7 +18,7 @@ static constexpr uint32_t DATA_TIMEOUT_MS = 35UL * 60000;
 static constexpr int SCR_W = 480;
 static constexpr int SCR_H = 320;
 static constexpr int HEADER_H = 38;
-static constexpr int NAV_H = 40; // pasek 5 przycisków na dole ekranu
+static constexpr int NAV_H = 40; // pasek 6 przycisków na dole ekranu
 static constexpr int NAV_Y = SCR_H - NAV_H;
 static constexpr int MARGIN = 6; // odstęp kart od krawędzi i między sobą
 static constexpr int CARD_R = 10;
@@ -112,11 +112,12 @@ static void drawBackground() {
 }
 
 // Kolejność = kolejność przycisków na dolnym pasku
-enum class Screen : uint8_t { Main, Temp, Hum, Press, Info, Count };
+enum class Screen : uint8_t { Main, Temp, Hum, Press, Info, Clock, Count };
 static constexpr int SCREEN_COUNT = (int)Screen::Count;
 static const char *const NAV_LABELS[SCREEN_COUNT] = {"ODCZYTY", "TEMP", "WILG",
-                                                     "CIŚN", "INFO"};
+                                                     "CIŚN", "INFO", "ZEGAR"};
 static Screen screen = Screen::Main;
+static Screen clockReturn = Screen::Main; // ekran, do którego wraca zegar
 static bool fullRedraw = true;
 static uint8_t ownMac[6];
 static uint8_t baseLevel = BASE_FIRST_BOOT;  // poziom bazowy (suwak)
@@ -966,14 +967,170 @@ static void drawChart(const MetricInfo &m) {
 }
 
 // ---------------------------------------------------------------------------
+// Zegar stołowy (cały ekran, bez nagłówka i paska przycisków)
+
+// Cyfry 7x15 z kropek w kroju komputerowym (jak font terminala / VGA:
+// kreski grubości 2 kropek). Wiersze od góry, bit 6 = lewa kolumna.
+static constexpr int CLK_W = 7, CLK_ROWS = 15;
+static constexpr int CLK_DASH = 10; // indeks kreski (brak czasu)
+static const uint8_t CLOCK_FONT[11][CLK_ROWS] = {
+    {0x3E, 0x7F, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63,
+     0x63, 0x63, 0x7F, 0x3E},
+    {0x0C, 0x1C, 0x3C, 0x6C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C,
+     0x0C, 0x0C, 0x3F, 0x3F},
+    {0x3E, 0x7F, 0x63, 0x63, 0x03, 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60,
+     0x60, 0x60, 0x7F, 0x7F},
+    {0x3E, 0x7F, 0x63, 0x03, 0x03, 0x03, 0x1E, 0x1E, 0x03, 0x03, 0x03,
+     0x03, 0x63, 0x7F, 0x3E},
+    {0x06, 0x0E, 0x1E, 0x1E, 0x36, 0x36, 0x66, 0x66, 0x66, 0x7F, 0x7F,
+     0x06, 0x06, 0x06, 0x06},
+    {0x7F, 0x7F, 0x60, 0x60, 0x60, 0x7E, 0x7F, 0x03, 0x03, 0x03, 0x03,
+     0x03, 0x63, 0x7F, 0x3E},
+    {0x1E, 0x3E, 0x70, 0x60, 0x60, 0x60, 0x7E, 0x7F, 0x63, 0x63, 0x63,
+     0x63, 0x63, 0x7F, 0x3E},
+    {0x7F, 0x7F, 0x63, 0x03, 0x03, 0x06, 0x06, 0x0C, 0x0C, 0x0C, 0x18,
+     0x18, 0x18, 0x18, 0x18},
+    {0x3E, 0x7F, 0x63, 0x63, 0x63, 0x63, 0x7F, 0x3E, 0x7F, 0x63, 0x63,
+     0x63, 0x63, 0x7F, 0x3E},
+    {0x3E, 0x7F, 0x63, 0x63, 0x63, 0x63, 0x63, 0x7F, 0x3F, 0x03, 0x03,
+     0x03, 0x07, 0x3E, 0x3C},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00},
+};
+static constexpr int CLK_PITCH = 13;
+static constexpr int CLK_COLS = 34; // GG:MM - 4 cyfry, dwukropek i odstępy
+static constexpr int CLK_X = (SCR_W - CLK_COLS * CLK_PITCH) / 2;
+static constexpr int CLK_Y = 30;
+static constexpr int CLK_TEMP_Y = 272; // środek wiersza z temperaturą
+static int clockShown = -1; // narysowana minuta doby, -1 = brak czasu
+
+// Minuta doby czasu lokalnego lub -1, gdy zegar nie jest zsynchronizowany
+static int clockMinute() {
+  const time_t now = timeNow();
+  if (!now)
+    return -1;
+  struct tm lt;
+  localtime_r(&now, &lt);
+  return lt.tm_hour * 60 + lt.tm_min;
+}
+
+// Symbol temperatury: termometr z kropek 7x13 (słupek w kolorze akcentu)
+static constexpr int THERMO_PITCH = 3;
+static constexpr int THERMO_W = 7 * THERMO_PITCH;
+static void drawThermometer(Canvas &c, int x, int cy, bool stale) {
+  static const uint8_t GLASS[13] = {0x1C, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+                                    0x22, 0x41, 0x41, 0x41, 0x22, 0x1C};
+  static const uint8_t FILL[13] = {0,    0,    0,    0,    0x08, 0x08, 0x08,
+                                   0x08, 0x08, 0x1C, 0x1C, 0,    0};
+  for (int row = 0; row < 13; row++)
+    for (int col = 0; col < 7; col++) {
+      const bool fill = FILL[row] >> col & 1;
+      if (fill || (GLASS[row] >> col & 1))
+        uiDot(c, x + col * THERMO_PITCH + 1, cy + (row - 6) * THERMO_PITCH,
+              1.2f, stale ? C_DIM : fill ? C_ACCENT : C_TEXT);
+    }
+}
+
+// Pulsujący dwukropek: jasność kropek zmienia się płynnie (sinusoida) między
+// C_OFF a kolorem akcentu
+static constexpr uint32_t COLON_PERIOD_MS = 2000; // czas jednego pulsu
+static constexpr uint32_t COLON_FRAME_MS = 40;    // 25 klatek/s
+static constexpr int COLON_COL = 16, COLON_ROW = 4; // lewa górna kropka
+static constexpr int COLON_X = CLK_X + COLON_COL * CLK_PITCH;
+static constexpr int COLON_Y = CLK_Y + COLON_ROW * CLK_PITCH;
+static constexpr int COLON_W = 2 * CLK_PITCH, COLON_H = 7 * CLK_PITCH;
+
+static uint32_t colonColor() {
+  const float phase = (float)(millis() % COLON_PERIOD_MS) / COLON_PERIOD_MS;
+  const float k = 0.5f + 0.5f * cosf(phase * 2 * (float)M_PI);
+  uint32_t color = 0;
+  for (int shift : {16, 8, 0}) {
+    const int from = C_OFF >> shift & 0xFF, to = C_ACCENT >> shift & 0xFF;
+    color |= (uint32_t)(from + (int)((to - from) * k)) << shift;
+  }
+  return color;
+}
+
+// (x, y) = lewy górny róg dwukropka we współrzędnych obszaru
+static void colonDots(Canvas &c, int x, int y, uint32_t color) {
+  for (int row : {0, 1, 5, 6})
+    for (int col : {0, 1})
+      uiDot(c, x + col * CLK_PITCH + CLK_PITCH / 2,
+            y + row * CLK_PITCH + CLK_PITCH / 2, CLK_PITCH * 0.42f, color);
+}
+
+// Klatka animacji: odświeża tylko dwukropek (z kawałkiem karty pod nim)
+static void drawColon() {
+  const uint32_t color = colonColor(); // jeden kolor dla wszystkich pasów
+  drawBanded(COLON_X, COLON_Y, COLON_W, COLON_H, [&](Canvas &c) {
+    uiCard(c, MARGIN - COLON_X, MARGIN - COLON_Y, SCR_W - 2 * MARGIN,
+           SCR_H - 2 * MARGIN, CARD_R);
+    colonDots(c, 0, 0, color);
+  });
+}
+
+static void drawClock(const SensorData &d) {
+  clockShown = clockMinute();
+  int digits[4] = {CLK_DASH, CLK_DASH, CLK_DASH, CLK_DASH};
+  if (clockShown >= 0) {
+    const int h = clockShown / 60, m = clockShown % 60;
+    digits[0] = h / 10, digits[1] = h % 10;
+    digits[2] = m / 10, digits[3] = m % 10;
+  }
+  char temp[16];
+  if (d.hasT)
+    snprintf(temp, sizeof(temp), "%.1f" UI_DEG "C", d.t);
+  else
+    strcpy(temp, "---");
+  const bool stale = isStale(d);
+  const uint32_t colon = colonColor();
+
+  drawBanded(0, 0, SCR_W, SCR_H, [&](Canvas &c) {
+    uiCard(c, MARGIN, MARGIN, SCR_W - 2 * MARGIN, SCR_H - 2 * MARGIN, CARD_R);
+    auto dot = [&](int col, int row, uint32_t color) {
+      uiDot(c, CLK_X + col * CLK_PITCH + CLK_PITCH / 2,
+            CLK_Y + row * CLK_PITCH + CLK_PITCH / 2, CLK_PITCH * 0.42f, color);
+    };
+    static const int DIGIT_COL[4] = {0, 8, 19, 27};
+    for (int i = 0; i < 4; i++)
+      for (int row = 0; row < CLK_ROWS; row++)
+        for (int col = 0; col < CLK_W; col++)
+          if (CLOCK_FONT[digits[i]][row] >> (CLK_W - 1 - col) & 1)
+            dot(DIGIT_COL[i] + col, row, clockShown < 0 ? C_DIM : C_TEXT);
+    colonDots(c, COLON_X, COLON_Y, colon);
+
+    // Termometr i temperatura, wyśrodkowane razem
+    static constexpr int PITCH = 4, GAP = 12;
+    const int x =
+        (SCR_W - THERMO_W - GAP - uiDotTextWidth(temp, PITCH)) / 2;
+    drawThermometer(c, x, CLK_TEMP_Y, stale);
+    uiDotText(c, x + THERMO_W + GAP, CLK_TEMP_Y - 7 * PITCH / 2, temp, PITCH,
+              stale ? C_DIM : C_TEXT);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Dolny pasek przycisków
+
+// Lewa krawędź przycisku i (dla i = SCREEN_COUNT - koniec paska). Szerokość
+// zależy od długości napisu - przy równych "ODCZYTY" by się nie zmieściło.
+static int navX(int i) {
+  int chars = 0, before = 0;
+  for (int k = 0; k < SCREEN_COUNT; k++) {
+    const int n = uiTextWidth(NAV_LABELS[k]);
+    chars += n;
+    if (k < i)
+      before += n;
+  }
+  return MARGIN + before + i * (SCR_W - MARGIN - chars) / SCREEN_COUNT;
+}
 
 static void drawNav() {
   drawBanded(0, NAV_Y, SCR_W, NAV_H, [&](Canvas &c) {
     for (int i = 0; i < SCREEN_COUNT; i++) {
       const bool active = i == (int)screen;
-      const int x = MARGIN + i * (SCR_W - MARGIN) / SCREEN_COUNT;
-      const int w = (i + 1) * (SCR_W - MARGIN) / SCREEN_COUNT - x;
+      const int x = navX(i);
+      const int w = navX(i + 1) - MARGIN - x;
       const int cx = x + w / 2;
       uiCard(c, x, 2, w, NAV_H - 8, 8, active);
       const int y = 2 + (NAV_H - 8) / 2;
@@ -992,7 +1149,10 @@ static void drawNav() {
 static int navButtonAt(int32_t x, int32_t y) {
   if (y < NAV_Y - 8)
     return -1;
-  return constrain((int)(x * SCREEN_COUNT / SCR_W), 0, SCREEN_COUNT - 1);
+  int i = 0;
+  while (i < SCREEN_COUNT - 1 && x >= navX(i + 1) - MARGIN / 2)
+    i++;
+  return i;
 }
 
 // Pas suwaka z zapasem w górę (kalibracja bywa niedokładna); poniżej
@@ -1131,7 +1291,8 @@ void displayBegin(const uint8_t mac[6]) {
 }
 
 void displayUpdate(const SensorData &d, bool dataChanged) {
-  // Dotyk: przyciski na dolnym pasku przełączają ekrany, a na ekranie
+  // Dotyk: przyciski na dolnym pasku przełączają ekrany (zegar zamyka
+  // dotknięcie w dowolnym miejscu), a na ekranie
   // informacji przeciąganie po suwaku zmienia jasność, a przytrzymanie
   // przycisku kalibracji uruchamia kalibrację dotyku.
   // Krótkie przerwy w odczycie (XPT2046 gubi pojedyncze próbki przy
@@ -1154,9 +1315,16 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
   if (touched && !wasTouched) {
     Serial.printf("[DOTYK] x=%ld y=%ld\n", (long)tx, (long)ty);
     int btn = navButtonAt(tx, ty);
-    if (btn >= 0) {
+    if (screen == Screen::Clock) { // dotknięcie w dowolnym miejscu zamyka zegar
+      if (millis() - lastTap > 500) {
+        lastTap = millis();
+        screen = clockReturn;
+        fullRedraw = true;
+      }
+    } else if (btn >= 0) {
       if (btn != (int)screen && millis() - lastTap > 250) {
         lastTap = millis();
+        clockReturn = screen;
         screen = (Screen)btn;
         fullRedraw = true;
       }
@@ -1217,6 +1385,13 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
   }
   wasTouched = touched;
 
+  static uint32_t lastColon = 0;
+  if (screen == Screen::Clock && !fullRedraw &&
+      millis() - lastColon >= COLON_FRAME_MS) {
+    lastColon = millis();
+    drawColon();
+  }
+
   static uint32_t lastTick = 0;
   static bool lastStale = true;
   bool tick = millis() - lastTick >= 1000;
@@ -1225,7 +1400,7 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
     return;
   lastTick = millis();
 
-  if (fullRedraw) {
+  if (fullRedraw && screen != Screen::Clock) { // zegar rysuje cały ekran
     drawBackground();
     drawNav();
   }
@@ -1247,6 +1422,11 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
       drawChart(m);
     break;
   }
+  case Screen::Clock:
+    if (fullRedraw || dataChanged || stale != lastStale ||
+        clockMinute() != clockShown)
+      drawClock(d);
+    break;
   default:
     drawHeader("INFORMACJE", d);
     if (fullRedraw || dataChanged)
