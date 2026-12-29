@@ -37,6 +37,9 @@ static constexpr int SLIDER_H = 40;
 static constexpr int INFO_H = SLIDER_Y - HEADER_H;
 static constexpr int INFO_ROW0 = 15; // środek pierwszego wiersza w obszarze
 static constexpr int INFO_ROW_H = 18;
+// Przycisk kalibracji dotyku w prawym dolnym rogu listy (współrzędne obszaru)
+static constexpr int CAL_X = 336, CAL_Y = 118, CAL_W = 122, CAL_H = 28;
+static constexpr uint32_t CAL_HOLD_MS = 1000; // przytrzymanie uruchamiające
 
 // Wykres (obszar od HEADER_H do NAV_Y)
 static constexpr int CHART_H = NAV_Y - HEADER_H;
@@ -127,6 +130,16 @@ static uint8_t autoTarget = BASE_FIRST_BOOT;
 // ---------------------------------------------------------------------------
 // Kalibracja dotyku (zapisywana w NVS)
 
+// Czeka na puszczenie ekranu (300 ms bez dotyku)
+static void waitTouchRelease() {
+  lgfx::touch_point_t tp;
+  for (uint32_t freeSince = millis(); millis() - freeSince < 300;) {
+    if (lcd.getTouchRaw(&tp, 1))
+      freeSince = millis();
+    delay(20);
+  }
+}
+
 static void runTouchCalibration(uint16_t cal[8]) {
   // Jednolite tło - calibrateTouch() czyści znaczniki jednym kolorem
   drawBanded(0, 0, SCR_W, SCR_H, [](Canvas &c) {
@@ -138,6 +151,25 @@ static void runTouchCalibration(uint16_t cal[8]) {
   });
   lcd.calibrateTouch(cal, lcd.color888(0xFF, 0x4B, 0x1F),
                      lcd.color888(0, 0, 0), 20);
+}
+
+// Kalibracja wywołana z ekranu informacji: od razu działa i trafia do NVS
+static void recalibrateTouch() {
+  Serial.println("[DOTYK] Kalibracja z ekranu informacji");
+  drawBanded(0, 0, SCR_W, SCR_H, [](Canvas &c) {
+    uiFill(c, C_BLACK);
+    uiText(c, SCR_W / 2, SCR_H / 2, "Puść ekran", C_TEXT, Align::Center);
+  });
+  waitTouchRelease();
+  uint16_t cal[8];
+  runTouchCalibration(cal);
+  lcd.setTouchCalibrate(cal);
+  Preferences prefs;
+  prefs.begin("touch", false);
+  prefs.putBytes("cal", cal, sizeof(cal));
+  prefs.end();
+  Serial.println("Zapisano kalibracje dotyku");
+  waitTouchRelease(); // dotknięcie ostatniego rogu nie wciska przycisków
 }
 
 // Ekran powitalny: tytuł i wiersz opisu
@@ -198,14 +230,9 @@ static void initTouch() {
                 forceCal || !haveCal ? "kalibracja" : "pominieta");
 
   if (!haveCal || forceCal) {
-    if (forceCal) { // poczekaj na puszczenie ekranu (300 ms bez dotyku)
+    if (forceCal) {
       drawSplash("Puść ekran");
-      lgfx::touch_point_t tp;
-      for (uint32_t freeSince = millis(); millis() - freeSince < 300;) {
-        if (lcd.getTouchRaw(&tp, 1))
-          freeSince = millis();
-        delay(20);
-      }
+      waitTouchRelease();
     }
     runTouchCalibration(cal);
     prefs.putBytes("cal", cal, sizeof(cal));
@@ -548,6 +575,14 @@ static void drawInfoRow(Canvas &c, int row, const char *label,
   uiText(c, 200, y, value, valueColor);
 }
 
+static bool calPressed = false; // przycisk kalibracji jest przytrzymywany
+
+// Punkt ekranu w przycisku kalibracji - z dużym zapasem, bo przycisk musi
+// dać się trafić także przy złej kalibracji
+static bool inCalButton(int32_t x, int32_t y) {
+  return x >= CAL_X - 16 && y >= HEADER_H + CAL_Y - 16 && y < SLIDER_Y - 16;
+}
+
 static void drawInfo(const SensorData &d) {
   drawBanded(0, HEADER_H, SCR_W, INFO_H, [&](Canvas &c) {
     char buf[48];
@@ -600,6 +635,13 @@ static void drawInfo(const SensorData &d) {
     snprintf(buf, sizeof(buf), "%lu kB",
              (unsigned long)(ESP.getFreeHeap() / 1024));
     drawInfoRow(c, 9, "Wolna pamięć", buf);
+
+    uiOutline(c, CAL_X, CAL_Y, CAL_W, CAL_H, CAL_H / 2,
+              calPressed ? C_ACCENT : C_DIM);
+    uiText(c, CAL_X + CAL_W / 2, CAL_Y + CAL_H / 2, "KALIBRACJA",
+           calPressed ? C_ACCENT : C_TEXT, Align::Center);
+    uiText(c, CAL_X + CAL_W / 2, CAL_Y + CAL_H + 14, "przytrzymaj 1 s",
+           C_LABEL, Align::Center);
   });
 }
 
@@ -1090,13 +1132,17 @@ void displayBegin(const uint8_t mac[6]) {
 
 void displayUpdate(const SensorData &d, bool dataChanged) {
   // Dotyk: przyciski na dolnym pasku przełączają ekrany, a na ekranie
-  // informacji przeciąganie po suwaku zmienia jasność.
+  // informacji przeciąganie po suwaku zmienia jasność, a przytrzymanie
+  // przycisku kalibracji uruchamia kalibrację dotyku.
   // Krótkie przerwy w odczycie (XPT2046 gubi pojedyncze próbki przy
   // przesuwaniu palca) nie są traktowane jako puszczenie ekranu.
-  static constexpr uint32_t RELEASE_MS = 80;
+  // Przytrzymanie przycisku kalibracji toleruje dłuższe przerwy - odświeżanie
+  // ekranu w tym czasie dodatkowo rozrzedza odczyty.
+  const uint32_t RELEASE_MS = calPressed ? 300 : 80;
   static bool wasTouched = false;
   static bool dragging = false;
   static uint32_t lastTap = 0;
+  static uint32_t calSince = 0;
   static uint32_t lastSeen = 0;
   int32_t tx = 0, ty = 0;
   bool touched = lcd.getTouch(&tx, &ty);
@@ -1124,6 +1170,23 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
       } else {
         dragging = true; // zmiana poziomu bazowego - tryb auto zostaje
       }
+    } else if (screen == Screen::Info && inCalButton(tx, ty)) {
+      calPressed = true;
+      calSince = millis();
+      drawInfo(d);
+    }
+  }
+  if (calPressed) {
+    if (!touched || (tx >= 0 && !inCalButton(tx, ty))) {
+      calPressed = false; // puszczony za wcześnie lub palec zjechał
+      Serial.printf("[DOTYK] Kalibracja: przerwane po %lu ms\n",
+                    (unsigned long)(lastSeen - calSince));
+      drawInfo(d);
+    } else if (millis() - calSince >= CAL_HOLD_MS) {
+      calPressed = false;
+      recalibrateTouch();
+      touched = false;
+      fullRedraw = true;
     }
   }
   // Jasność z fotorezystora; suwak odświeżany najwyżej 5 razy na sekundę

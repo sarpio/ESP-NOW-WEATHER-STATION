@@ -52,6 +52,8 @@ Urządzenie odbiera przez ESP-NOW pakiety JSON wysyłane przez nadajnik
   flash ESP (LittleFS), ze znacznikiem czasu z NTP – patrz
   [Historia odczytów](#historia-odczytów).
 - Kalibracja dotyku przy pierwszym uruchomieniu (zapisywana w NVS);
+  ponownie: przycisk *KALIBRACJA* na ekranie informacji (przytrzymaj 1 s)
+  albo, gdy dotyk jest zbyt rozregulowany, przy starcie –
   ponowną kalibrację wymusza przytrzymanie ekranu przez pierwsze 3 s (pasek postępu)
   (napis *Przytrzymaj ekran, aby skalibrować dotyk*).
 - Ekran startowy z listą kroków i ich wynikami: połączenie Wi-Fi, pobranie
@@ -262,5 +264,6 @@ użytkownika do grupy `dialout` (`sudo usermod -aG dialout $USER`).
 | Przytrzymanie ekranu przy pierwszym napisie (3 s)   | Ponowna kalibracja dotyku      |
 | Przycisk na dolnym pasku                     | Przełączenie ekranu: *ODCZYTY*, *TEMP*, *WILG*, *CIŚN*, *INFO* |
 | Przeciąganie po suwaku (ekran *Info*)        | Zmiana bazowego poziomu jasności      |
+| Przytrzymanie przycisku *KALIBRACJA* przez 1 s (ekran *Info*) | Ponowna kalibracja dotyku |
 | Przycisk *Auto* (ekran *Info*)               | Włączenie/wyłączenie jasności automatycznej |
 | `h` w monitorze portu szeregowego            | Wypisanie historii (CSV)              |
