@@ -24,10 +24,8 @@ Urządzenie odbiera przez ESP-NOW pakiety JSON wysyłane przez nadajnik
   liczonym ze znacznika czasu, a bez niego – *przed restartem*).
 - Dolny pasek z 6 przyciskami przełączającymi ekrany: *ODCZYTY*, *TEMP*,
   *WILG*, *CIŚN*, *INFO*, *ZEGAR*.
-- Zegar stołowy: godzina i minuty na cały ekran (dwukropek płynnie pulsuje,
-  okres `COLON_PERIOD_MS` w `src/display.cpp`), pod nimi symbol termometru
-  i temperatura (przygaszona, gdy odczyt jest nieaktualny). Dotknięcie ekranu
-  wraca do poprzedniego widoku. Bez czasu z NTP widać `--:--`.
+- Zegar stołowy (*ZEGAR*): godzina i minuty na cały ekran, bez nagłówka
+  i paska przycisków – patrz [Zegar stołowy](#zegar-stołowy).
 - Wykresy dobowe (ostatnie 24 h z historii) temperatury, wilgotności
   i ciśnienia: oś czasu kończy się na najbliższej pełnej godzinie, siatka
   co 1 h (opis co 2 h, o północy data); oś wartości z siatką co 1 °C / 1 % /
@@ -120,7 +118,7 @@ pokazuje wiersz *Czujnik światła* na ekranie informacji.
 Cały ekran w 16 bitach to 300 KB, a ESP32 ma ok. 320 KB SRAM. Dlatego
 wszystkie elementy ekranu korzystają z jednego bufora 58,5 KB
 (`BAND_PIXELS` w `src/display.cpp`): mniejsze (nagłówek, kafelek, pasek
-przycisków) mieszczą się w nim w całości, a wykres i ekran informacji są
+przycisków) mieszczą się w nim w całości, a wykres, zegar i ekran informacji są
 rysowane pasami (`drawBanded()`), bez migotania.
 
 ### Uwagi
@@ -130,6 +128,24 @@ rysowane pasami (`drawBanded()`), bez migotania.
 - Kolory odwrócone → `cfg.invert = true`; zamienione R z B →
   `cfg.rgb_order = true`; obraz obrócony o 180° → `lcd.setRotation(3)`
   w `src/display.cpp`.
+
+## Zegar stołowy
+
+Przycisk *ZEGAR* na dolnym pasku włącza zegar na cały ekran; dotknięcie
+w dowolnym miejscu wraca do poprzedniego ekranu. Po restarcie odbiornik
+startuje z ekranem *ODCZYTY*.
+
+- Godzina w formacie `GG:MM` (24 h, czas lokalny według `TIME_ZONE`) –
+  cyfry 7×15 z kropek w kroju komputerowym (tablica `CLOCK_FONT`).
+- Pomarańczowy dwukropek płynnie pulsuje. Czas jednego pulsu to
+  `COLON_PERIOD_MS` (domyślnie 2000 ms). Odświeżany jest przy tym tylko
+  obszar dwukropka (25 klatek/s), a cały ekran – po zmianie minuty,
+  po nowym odczycie i gdy odczyt staje się nieaktualny.
+- Pod godziną symbol termometru i temperatura z nadajnika; przygaszone, gdy
+  odczyt jest nieaktualny, `---` przy braku odczytu.
+- Bez czasu z NTP zamiast godziny widać `--:--`.
+
+Tablica i stałe są w `src/display.cpp`.
 
 ## Historia odczytów
 
@@ -208,7 +224,7 @@ ESP-NOW/
     ├── platformio.ini
     └── src/
         ├── main.cpp        # Wi-Fi/ESP-NOW, odbiór i parsowanie JSON, odsyłanie czasu
-        ├── display.h/.cpp  # interfejs użytkownika, dotyk, jasność
+        ├── display.h/.cpp  # interfejs użytkownika, zegar, dotyk, jasność
         ├── ui.h/.cpp       # styl: kolory, tło, karty, kropki, tekst
         ├── ui_fonts.h      # fonty: matrycowy 5x7 i mono 13 px
         ├── history.h/.cpp  # historia odczytów (miesiąc) na LittleFS
