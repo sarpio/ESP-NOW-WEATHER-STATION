@@ -23,7 +23,7 @@ Urządzenie odbiera przez ESP-NOW pakiety JSON wysyłane przez nadajnik
 - Po restarcie ekran od razu pokazuje ostatni odczyt z historii (z wiekiem
   liczonym ze znacznika czasu, a bez niego – *przed restartem*).
 - Dolny pasek z 5 przyciskami przełączającymi ekrany: *ODCZYTY*, *TEMP*,
-  *WILG*, *CISN*, *INFO*.
+  *WILG*, *CIŚN*, *INFO*.
 - Wykresy dobowe (ostatnie 24 h z historii) temperatury, wilgotności
   i ciśnienia: oś czasu kończy się na najbliższej pełnej godzinie, siatka
   co 1 h (opis co 2 h, o północy data); oś wartości z siatką co 1 °C / 1 % /
@@ -260,7 +260,7 @@ użytkownika do grupy `dialout` (`sudo usermod -aG dialout $USER`).
 | Akcja                                        | Efekt                                 |
 |----------------------------------------------|---------------------------------------|
 | Przytrzymanie ekranu przy pierwszym napisie (3 s)   | Ponowna kalibracja dotyku      |
-| Przycisk na dolnym pasku                     | Przełączenie ekranu: *ODCZYTY*, *TEMP*, *WILG*, *CISN*, *INFO* |
+| Przycisk na dolnym pasku                     | Przełączenie ekranu: *ODCZYTY*, *TEMP*, *WILG*, *CIŚN*, *INFO* |
 | Przeciąganie po suwaku (ekran *Info*)        | Zmiana bazowego poziomu jasności      |
 | Przycisk *Auto* (ekran *Info*)               | Włączenie/wyłączenie jasności automatycznej |
 | `h` w monitorze portu szeregowego            | Wypisanie historii (CSV)              |

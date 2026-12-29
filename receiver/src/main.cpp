@@ -163,16 +163,16 @@ void setup() {
   char buf[32];
   if (historyBegin()) {
     restoreLastReading();
-    snprintf(buf, sizeof(buf), "%u/%u odczytow", historyCount(), HISTORY_SIZE);
+    snprintf(buf, sizeof(buf), "%u/%u odczytów", historyCount(), HISTORY_SIZE);
     displayBootResult(buf, BootState::Ok);
   } else {
-    displayBootResult("blad pamieci", BootState::Error);
+    displayBootResult("błąd pamięci", BootState::Error);
   }
 
   displayBootStep("Uruchamianie ESP-NOW");
   if (esp_now_init() != ESP_OK) {
     Serial.println("Blad esp_now_init()");
-    displayBootResult("blad", BootState::Error);
+    displayBootResult("błąd", BootState::Error);
     while (true)
       delay(1000);
   }
@@ -185,7 +185,7 @@ void setup() {
   peer.ifidx = WIFI_IF_STA;
   if (esp_now_add_peer(&peer) != ESP_OK)
     Serial.println("Blad esp_now_add_peer() - nadajnik nie dostanie czasu");
-  snprintf(buf, sizeof(buf), "OK (kanal %d)", ESPNOW_CHANNEL);
+  snprintf(buf, sizeof(buf), "OK (kanał %d)", ESPNOW_CHANNEL);
   displayBootResult(buf, BootState::Ok);
   delay(1500); // chwila na odczytanie podsumowania startu
   Serial.printf("[START] Gotowe po %lu ms\n", (unsigned long)millis());

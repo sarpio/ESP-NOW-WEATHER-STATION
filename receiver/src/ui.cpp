@@ -2,7 +2,6 @@
 #include "ui_fonts.h"
 #include <algorithm>
 #include <math.h>
-#include <string.h>
 
 // ---------------------------------------------------------------------------
 // Piksele
@@ -149,58 +148,103 @@ void DotPath::lineTo(float x, float y, uint32_t color) {
 // ---------------------------------------------------------------------------
 // Tekst
 
-static int glyphIndex(char ch) {
-  const uint8_t u = (uint8_t)ch;
-  return u >= 32 && u < 128 ? u - 32 : '?' - 32;
+static constexpr int PL_FIRST = 96, PL_COUNT = 9; // 9 wielkich, 9 małych liter
+
+// Pobiera z tekstu UTF-8 kolejny znak i zwraca jego indeks w foncie:
+// 0..95 = znaki 32..127, od PL_FIRST = polskie litery. Nieznany znak -> '?'.
+static int nextGlyph(const char *&s) {
+  static const uint16_t POLISH[2 * PL_COUNT] = {
+      0x104, 0x106, 0x118, 0x141, 0x143, 0xD3, 0x15A, 0x179, 0x17B,  // ĄĆĘŁŃÓŚŹŻ
+      0x105, 0x107, 0x119, 0x142, 0x144, 0xF3, 0x15B, 0x17A, 0x17C}; // ąćęłńóśźż
+  const uint8_t u = (uint8_t)*s++;
+  if (u < 128)
+    return u >= 32 ? u - 32 : '?' - 32;
+  uint32_t code = u & 0x1F; // polskie litery mają w UTF-8 zawsze 2 bajty
+  int len = 1;
+  for (; (*s & 0xC0) == 0x80; s++, len++)
+    code = code << 6 | (*s & 0x3F);
+  if (len == 2)
+    for (int i = 0; i < 2 * PL_COUNT; i++)
+      if (POLISH[i] == code)
+        return PL_FIRST + i;
+  return '?' - 32;
 }
 
 // Zakres kolumn znaku; wąskie znaki nie zajmują pełnych 5 kolumn
-static void dotColumns(char ch, int &first, int &count) {
+static void dotColumns(int glyph, int &first, int &count) {
   first = 0, count = 5;
-  if (ch == '.' || ch == ':')
+  if (glyph == '.' - 32 || glyph == ':' - 32)
     first = 1, count = 2;
-  else if (ch == ' ')
+  else if (glyph == 0)
     count = 2;
 }
 
 int uiDotTextWidth(const char *s, int pitch) {
   int cols = 0, first, count;
-  for (; *s; s++) {
-    dotColumns(*s, first, count);
+  while (*s) {
+    dotColumns(nextGlyph(s), first, count);
     cols += count + 1;
   }
   return cols ? (cols - 1) * pitch : 0;
 }
 
+// Znaki diakrytyczne fontu matrycowego: {kolumna, wiersz} względem litery
+struct DotAccent {
+  char base;
+  int8_t dots[2][2];
+};
+static const DotAccent DOT_ACCENTS[PL_COUNT] = {
+    {'A', {{3, 7}, {4, 8}}},   {'C', {{2, -1}, {3, -2}}},
+    {'E', {{3, 7}, {4, 8}}},   {'L', {{1, 3}, {2, 2}}},
+    {'N', {{2, -1}, {3, -2}}}, {'O', {{2, -1}, {3, -2}}},
+    {'S', {{2, -1}, {3, -2}}}, {'Z', {{2, -1}, {3, -2}}},
+    {'Z', {{2, -2}, {2, -2}}}};
+
 int uiDotText(Canvas &c, int x, int y, const char *s, int pitch,
               uint32_t color) {
   const float r = pitch * 0.42f;
-  const bool visible = y < c.y1 && y + 7 * pitch > c.y0;
-  for (; *s; s++) {
+  const bool visible = y - 2 * pitch < c.y1 && y + 9 * pitch > c.y0;
+  auto dot = [&](int col, int row) {
+    uiDot(c, x + col * pitch + pitch / 2, y + row * pitch + pitch / 2, r,
+          color);
+  };
+  while (*s) {
+    int glyph = nextGlyph(s);
+    if (glyph >= PL_FIRST) {
+      const DotAccent &a = DOT_ACCENTS[(glyph - PL_FIRST) % PL_COUNT];
+      if (visible)
+        for (auto &d : a.dots)
+          dot(d[0], d[1]);
+      glyph = a.base - 32;
+    }
     int first, count;
-    dotColumns(*s, first, count);
-    const uint8_t *g = DOT_FONT[glyphIndex(*s)];
+    dotColumns(glyph, first, count);
+    const uint8_t *g = DOT_FONT[glyph];
     for (int col = 0; visible && col < count; col++)
       for (int row = 0; row < 8; row++)
         if (g[first + col] >> row & 1)
-          uiDot(c, x + col * pitch + pitch / 2, y + row * pitch + pitch / 2, r,
-                color);
+          dot(col, row);
     x += (count + 1) * pitch;
   }
   return x - pitch;
 }
 
-int uiTextWidth(const char *s) { return (int)strlen(s) * MONO_W; }
+int uiTextWidth(const char *s) {
+  int n = 0;
+  for (; *s; n++)
+    nextGlyph(s);
+  return n * MONO_W;
+}
 
 void uiText(Canvas &c, int x, int y, const char *s, uint32_t color,
-            Align align) {
+            Align align, int maxChars) {
   if (align != Align::Left)
     x -= align == Align::Right ? uiTextWidth(s) : uiTextWidth(s) / 2;
   y -= MONO_H / 2;
   if (y >= c.y1 || y + MONO_H <= c.y0)
     return;
-  for (; *s; s++, x += MONO_W) {
-    const uint8_t *g = MONO_FONT[glyphIndex(*s)];
+  for (; *s && maxChars > 0; maxChars--, x += MONO_W) {
+    const uint8_t *g = MONO_FONT[nextGlyph(s)];
     for (int i = 0; i < MONO_W * MONO_H; i++) {
       const int a = i & 1 ? g[i / 2] & 15 : g[i / 2] >> 4;
       if (a)

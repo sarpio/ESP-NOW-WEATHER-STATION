@@ -89,7 +89,7 @@ static void startSync() {
     Serial.println("[CZAS] Brak SSID w wifi_secrets.h - synchronizacja wylaczona");
     if (booting) {
       displayBootStep("Synchronizacja czasu");
-      displayBootResult("wylaczona (brak SSID)", BootState::Error);
+      displayBootResult("wyłączona (brak SSID)", BootState::Error);
     }
     lastAttempt = millis();
     lastOk = false;
@@ -147,8 +147,8 @@ static void step() {
                                               : "[CZAS] Brak odpowiedzi serwera NTP");
     const bool noWifi = state == State::Connecting;
     bootResult(!noWifi ? "brak odpowiedzi"
-               : lastReason == WIFI_REASON_NO_AP_FOUND ? "nie widac sieci"
-                                                       : "brak polaczenia",
+               : lastReason == WIFI_REASON_NO_AP_FOUND ? "nie widać sieci"
+                                                       : "brak połączenia",
                BootState::Error);
     if (noWifi && booting) { // skan trwa kilka sekund - tylko przy starcie
       WiFi.disconnect(false, false);
@@ -163,7 +163,7 @@ static void step() {
                   WiFi.channel(), WiFi.localIP().toString().c_str());
     if (booting) {
       char buf[24];
-      snprintf(buf, sizeof(buf), "OK (kanal %d)", WiFi.channel());
+      snprintf(buf, sizeof(buf), "OK (kanał %d)", WiFi.channel());
       displayBootResult(buf, BootState::Ok);
       displayBootStep("Pobieranie czasu (NTP)");
     }

@@ -112,7 +112,7 @@ static void drawBackground() {
 enum class Screen : uint8_t { Main, Temp, Hum, Press, Info, Count };
 static constexpr int SCREEN_COUNT = (int)Screen::Count;
 static const char *const NAV_LABELS[SCREEN_COUNT] = {"ODCZYTY", "TEMP", "WILG",
-                                                     "CISN", "INFO"};
+                                                     "CIŚN", "INFO"};
 static Screen screen = Screen::Main;
 static bool fullRedraw = true;
 static uint8_t ownMac[6];
@@ -133,7 +133,7 @@ static void runTouchCalibration(uint16_t cal[8]) {
     uiFill(c, C_BLACK);
     const char *title = "KALIBRACJA DOTYKU";
     uiDotText(c, (SCR_W - uiDotTextWidth(title, 3)) / 2, 125, title, 3, C_TEXT);
-    uiText(c, SCR_W / 2, 175, "Dotknij kolejno wskazanych rogow ekranu",
+    uiText(c, SCR_W / 2, 175, "Dotknij kolejno wskazanych rogów ekranu",
            C_LABEL, Align::Center);
   });
   lcd.calibrateTouch(cal, lcd.color888(0xFF, 0x4B, 0x1F),
@@ -167,7 +167,7 @@ static void initTouch() {
   bool haveCal = prefs.getBytes("cal", cal, sizeof(cal)) == sizeof(cal);
 
   // Ekran startowy - przytrzymanie dotyku wymusza ponowną kalibrację
-  drawSplash("Przytrzymaj ekran, aby skalibrowac dotyk");
+  drawSplash("Przytrzymaj ekran, aby skalibrować dotyk");
 
   // Okno na przytrzymanie, widoczne jako pasek postępu. Wystarczy kilka
   // odczytów dotyku w całym oknie - XPT2046 gubi pojedyncze próbki, a palec
@@ -199,7 +199,7 @@ static void initTouch() {
 
   if (!haveCal || forceCal) {
     if (forceCal) { // poczekaj na puszczenie ekranu (300 ms bez dotyku)
-      drawSplash("Pusc ekran");
+      drawSplash("Puść ekran");
       lgfx::touch_point_t tp;
       for (uint32_t freeSince = millis(); millis() - freeSince < 300;) {
         if (lcd.getTouchRaw(&tp, 1))
@@ -486,7 +486,7 @@ static void drawMainTiles(const SensorData &d) {
     snprintf(v, sizeof(v), "%d", d.h);
   else
     strcpy(v, "---");
-  drawTile(1, 0, "WILGOTNOSC", v, "%", stale, [&](Canvas &c) {
+  drawTile(1, 0, "WILGOTNOŚĆ", v, "%", stale, [&](Canvas &c) {
     drawHumidityRing(c, 182, 57, 34, d.hasH ? d.h : 0, stale);
   });
 
@@ -495,7 +495,7 @@ static void drawMainTiles(const SensorData &d) {
   else
     strcpy(v, "---");
   loadSpark(HF_P, 4, sp);
-  drawTile(0, 1, "CISNIENIE", v, "hPa", stale, [&](Canvas &c) {
+  drawTile(0, 1, "CIŚNIENIE", v, "hPa", stale, [&](Canvas &c) {
     drawSparkBars(c, sp, 157, 36, 5, 11, stale);
   });
 
@@ -566,10 +566,10 @@ static void drawInfo(const SensorData &d) {
         snprintf(buf + len, sizeof(buf) - len, "  (%+.2f V / %lu h)",
                  batTrendMv / 1000.0f,
                  (unsigned long)((batTrendSpan + 1800) / 3600));
-      drawInfoRow(c, 1, "Napiecie baterii", buf);
+      drawInfoRow(c, 1, "Napięcie baterii", buf);
     } else {
       drawInfoRow(c, 0, "Bateria nadajnika", "---");
-      drawInfoRow(c, 1, "Napiecie baterii", "---");
+      drawInfoRow(c, 1, "Napięcie baterii", "---");
     }
     char age[24];
     drawInfoRow(c, 2, "Ostatni odczyt", formatAge(age, sizeof(age), d),
@@ -578,13 +578,13 @@ static void drawInfo(const SensorData &d) {
     snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", ownMac[0],
              ownMac[1], ownMac[2], ownMac[3], ownMac[4], ownMac[5]);
     drawInfoRow(c, 3, "MAC odbiornika", buf);
-    snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X  (kanal %d)",
+    snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X  (kanał %d)",
              SENDER_MAC[0], SENDER_MAC[1], SENDER_MAC[2], SENDER_MAC[3],
              SENDER_MAC[4], SENDER_MAC[5], ESPNOW_CHANNEL);
     drawInfoRow(c, 4, "MAC nadajnika", buf);
     snprintf(buf, sizeof(buf), "%d mV  (korekta %+d%%)", (int)lightMv,
              lightCorrection((int)lightMv) * 100 / 255);
-    drawInfoRow(c, 5, "Czujnik swiatla", buf);
+    drawInfoRow(c, 5, "Czujnik światła", buf);
     snprintf(buf, sizeof(buf), "%lu", (unsigned long)d.packets);
     drawInfoRow(c, 6, "Odebrane pakiety", buf);
     if (d.hasRssi)
@@ -599,7 +599,7 @@ static void drawInfo(const SensorData &d) {
     drawInfoRow(c, 8, "Czas pracy", buf);
     snprintf(buf, sizeof(buf), "%lu kB",
              (unsigned long)(ESP.getFreeHeap() / 1024));
-    drawInfoRow(c, 9, "Wolna pamiec", buf);
+    drawInfoRow(c, 9, "Wolna pamięć", buf);
   });
 }
 
@@ -620,8 +620,8 @@ struct MetricInfo {
 
 static const MetricInfo METRICS[3] = {
     {"TEMPERATURA 24H", UI_DEG "C", 1, HF_T, 0, true},
-    {"WILGOTNOSC 24H", "%", 0, HF_H, 30 * 60, false},
-    {"CISNIENIE 24H", "hPa", 0, HF_P, 60 * 60, false},
+    {"WILGOTNOŚĆ 24H", "%", 0, HF_H, 30 * 60, false},
+    {"CIŚNIENIE 24H", "hPa", 0, HF_P, 60 * 60, false},
 };
 
 struct ChartPoint {
@@ -781,7 +781,7 @@ static void renderChart(Canvas &c, const MetricInfo &m, uint32_t start,
   uiCard(c, MARGIN, 0, SCR_W - 2 * MARGIN, CHART_H - 4, CARD_R);
   if (!chartEnd) {
     chartMessage(c, "Zegar niezsynchronizowany",
-                 "wykres dostepny po synchronizacji NTP");
+                 "wykres dostępny po synchronizacji NTP");
     return;
   }
 
@@ -868,7 +868,7 @@ static void renderChart(Canvas &c, const MetricInfo &m, uint32_t start,
   }
 
   if (!n) {
-    chartMessage(c, "Brak odczytow z ostatnich 24 h", nullptr);
+    chartMessage(c, "Brak odczytów z ostatnich 24 h", nullptr);
     return;
   }
 
@@ -972,7 +972,7 @@ static void drawSlider() {
   drawBanded(0, SLIDER_Y, SCR_W, SLIDER_H, [&](Canvas &c) {
     const int cy = SLIDER_H / 2;
     uiCard(c, MARGIN, 0, SCR_W - 2 * MARGIN, SLIDER_H, CARD_R);
-    uiText(c, 22, cy, "Jasnosc", C_LABEL);
+    uiText(c, 22, cy, "Jasność", C_LABEL);
 
     // Gałka = poziom bazowy, zapalone kropki = aktualna jasność (w trybie
     // auto różni się od bazy o korektę z fotorezystora), napis = aktualna
@@ -1049,10 +1049,8 @@ void displayBootResult(const char *result, BootState state) {
     snprintf(num, sizeof(num), "%02d", bootLines);
     uiText(c, 8, y, num, C_LABEL);
     // Długi opis (np. SSID) jest ucinany, żeby nie nachodził na wynik
-    char text[sizeof(bootText)];
     const int room = (right - uiTextWidth(result) - 32) / 8 - 1;
-    strlcpy(text, bootText, constrain(room + 1, 1, (int)sizeof(text)));
-    uiText(c, 32, y, text, C_TEXT);
+    uiText(c, 32, y, bootText, C_TEXT, Align::Left, room);
     const uint32_t color = state == BootState::Ok      ? C_TEXT
                            : state == BootState::Error ? C_ACCENT
                                                        : C_LABEL;

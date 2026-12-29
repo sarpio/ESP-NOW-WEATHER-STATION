@@ -45,15 +45,17 @@ void uiRing(Canvas &c, float cx, float cy, float r, float thick,
             uint32_t color);
 
 // Tekst matrycowy 5x7 z kropek co pitch px (wysokość 7 * pitch).
-// (x, y) = lewy górny róg. Zwraca x za tekstem.
+// (x, y) = lewy górny róg; akcenty wielkich liter wystają o 2 * pitch w górę.
+// Małe polskie litery są rysowane jak wielkie. Zwraca x za tekstem.
 int uiDotText(Canvas &c, int x, int y, const char *s, int pitch,
               uint32_t color);
 int uiDotTextWidth(const char *s, int pitch);
 
-// Mały tekst o stałej szerokości (8 px na znak); y = środek wiersza
+// Mały tekst o stałej szerokości (8 px na znak); y = środek wiersza.
+// Teksty w obu fontach są w UTF-8 (ASCII i polskie litery).
 enum class Align { Left, Center, Right };
 void uiText(Canvas &c, int x, int y, const char *s, uint32_t color,
-            Align align = Align::Left);
+            Align align = Align::Left, int maxChars = 1000);
 int uiTextWidth(const char *s);
 
 // Znak stopnia w obu fontach
