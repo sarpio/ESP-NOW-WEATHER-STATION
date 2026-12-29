@@ -11,20 +11,26 @@ Urządzenie odbiera przez ESP-NOW pakiety JSON wysyłane przez nadajnik
 - Odbiór pakietów ESP-NOW wyłącznie od zdefiniowanego nadajnika (filtr po MAC).
 - Ekran główny z czterema kafelkami: temperatura, wilgotność, ciśnienie,
   poziom i napięcie baterii nadajnika.
+- Interfejs w stylu "dot matrix": ciemne karty na ciepłym gradiencie, cyfry
+  i wykresy z kropek, biel i jeden pomarańczowy akcent (bieżący punkt,
+  ostrzeżenia, aktywny przycisk). Na kafelkach miniwykresy: przebieg
+  temperatury i ciśnienia z 24 h, pierścień wilgotności, matryca baterii
+  (pomarańczowa od 20 % w dół). Nieaktualne odczyty są przygaszone.
 - Pasek stanu: *Czekam na dane* / *Online* / *Brak danych* (brak pakietu
   przez 35 min – nadajnik wysyła co 15 min, więc zgubienie jednego pakietu
   jest tolerowane).
 - Stopka: czas od ostatniego odczytu, licznik pakietów, RSSI.
 - Po restarcie ekran od razu pokazuje ostatni odczyt z historii (z wiekiem
   liczonym ze znacznika czasu, a bez niego – *przed restartem*).
-- Dolny pasek z 5 przyciskami przełączającymi ekrany: *Odczyty*, *Temp.*,
-  *Wilg.*, *Cisn.*, *Info*.
+- Dolny pasek z 5 przyciskami przełączającymi ekrany: *ODCZYTY*, *TEMP*,
+  *WILG*, *CISN*, *INFO*.
 - Wykresy dobowe (ostatnie 24 h z historii) temperatury, wilgotności
   i ciśnienia: oś czasu kończy się na najbliższej pełnej godzinie, siatka
   co 1 h (opis co 2 h, o północy data); oś wartości z siatką co 1 °C / 1 % /
   1 hPa i opisami co 1/2/5/10… jednostek (tak, żeby się nie nakładały),
   zakres w pełnych jednostkach dopasowany do odczytów (min. 2 jednostki).
-  Nad wykresem min, max i bieżąca wartość. Linia to płynna krzywa
+  Nad wykresem min, max i bieżąca wartość. Linia to płynna krzywa z kropek
+  (wartości ujemne temperatury na pomarańczowo)
   (monotoniczna interpolacja sześcienna); wilgotność i ciśnienie są
   dodatkowo wygładzane (regresja lokalna z wagami Gaussa, σ = 30 min / 1 h),
   bo zapisywane są w pełnych jednostkach. Przerwa w linii = odstęp między
@@ -197,6 +203,8 @@ ESP-NOW/
     └── src/
         ├── main.cpp        # Wi-Fi/ESP-NOW, odbiór i parsowanie JSON, odsyłanie czasu
         ├── display.h/.cpp  # interfejs użytkownika, dotyk, jasność
+        ├── ui.h/.cpp       # styl: kolory, tło, karty, kropki, tekst
+        ├── ui_fonts.h      # fonty: matrycowy 5x7 i mono 13 px
         ├── history.h/.cpp  # historia odczytów (miesiąc) na LittleFS
         ├── timesync.h/.cpp # Wi-Fi + NTP, znacznik czasu
         ├── wifi_secrets.h  # SSID i hasło Wi-Fi (poza gitem)
@@ -252,7 +260,7 @@ użytkownika do grupy `dialout` (`sudo usermod -aG dialout $USER`).
 | Akcja                                        | Efekt                                 |
 |----------------------------------------------|---------------------------------------|
 | Przytrzymanie ekranu przy pierwszym napisie (3 s)   | Ponowna kalibracja dotyku      |
-| Przycisk na dolnym pasku                     | Przełączenie ekranu: *Odczyty*, *Temp.*, *Wilg.*, *Cisn.*, *Info* |
+| Przycisk na dolnym pasku                     | Przełączenie ekranu: *ODCZYTY*, *TEMP*, *WILG*, *CISN*, *INFO* |
 | Przeciąganie po suwaku (ekran *Info*)        | Zmiana bazowego poziomu jasności      |
 | Przycisk *Auto* (ekran *Info*)               | Włączenie/wyłączenie jasności automatycznej |
 | `h` w monitorze portu szeregowego            | Wypisanie historii (CSV)              |

@@ -3,6 +3,7 @@
 #include "lgfx_config.h"
 #include "packet.h"
 #include "timesync.h"
+#include "ui.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <algorithm>
@@ -13,55 +14,40 @@
 // 15 min - limit 35 min toleruje zgubienie jednego pakietu.
 static constexpr uint32_t DATA_TIMEOUT_MS = 35UL * 60000;
 
-// Kolory RGB565 (typ uint16_t, żeby LovyanGFX nie potraktował ich jako RGB888)
-static constexpr uint16_t C_BG = 0x0000;
-static constexpr uint16_t C_HEADER = 0x10A3;
-static constexpr uint16_t C_TILE = 0x1905;
-static constexpr uint16_t C_LABEL = 0x94D4;
-static constexpr uint16_t C_TEXT = 0xFFFF;
-static constexpr uint16_t C_TEMP = 0x3C7F;  // niebieski  #3A8DFF
-static constexpr uint16_t C_HUM = 0xB31F;   // fioletowy #B060FF
-static constexpr uint16_t C_PRESS = 0x468C; // zielony   #40D060
-static constexpr uint16_t C_GREEN = 0x56EC;
-static constexpr uint16_t C_YELLOW = 0xFE46;
-static constexpr uint16_t C_RED = 0xF227;
-static constexpr uint16_t C_TRACK = 0x39E7;
-static constexpr uint16_t C_GRID = 0x18E3;       // linie pomocnicze wykresu
-static constexpr uint16_t C_GRID_MAJOR = 0x3186; // linie z opisem / północ
-static constexpr uint16_t C_NAV = 0x0861;        // nieaktywny przycisk
-
 // Układ ekranu w poziomie 480x320
 static constexpr int SCR_W = 480;
 static constexpr int SCR_H = 320;
-static constexpr int HEADER_H = 36;
+static constexpr int HEADER_H = 38;
 static constexpr int NAV_H = 40; // pasek 5 przycisków na dole ekranu
 static constexpr int NAV_Y = SCR_H - NAV_H;
+static constexpr int MARGIN = 6; // odstęp kart od krawędzi i między sobą
+static constexpr int CARD_R = 10;
 static constexpr int FOOTER_H = 20;
-static constexpr int FOOTER_Y = NAV_Y - FOOTER_H - 2;
-static constexpr int TILE_W = 234;
-static constexpr int TILE_H = 106;
-static constexpr int TILE_X[2] = {4, 242};
-static constexpr int TILE_Y[2] = {40, 151};
+static constexpr int FOOTER_Y = NAV_Y - FOOTER_H;
+static constexpr int TILE_W = (SCR_W - 3 * MARGIN) / 2;
+static constexpr int TILE_H = 107;
+static constexpr int TILE_X[2] = {MARGIN, 2 * MARGIN + TILE_W};
+static constexpr int TILE_Y[2] = {HEADER_H, HEADER_H + TILE_H + MARGIN};
 
 // Suwak jasności na ekranie informacji
 static constexpr int SLIDER_Y = 236; // górna krawędź paska suwaka
 static constexpr int SLIDER_H = 40;
 
-// Lista na ekranie informacji (sprite od HEADER_H do SLIDER_Y)
+// Lista na ekranie informacji (obszar od HEADER_H do SLIDER_Y)
 static constexpr int INFO_H = SLIDER_Y - HEADER_H;
-static constexpr int INFO_ROW0 = 10; // środek pierwszego wiersza w sprite
-static constexpr int INFO_ROW_H = 20;
+static constexpr int INFO_ROW0 = 15; // środek pierwszego wiersza w obszarze
+static constexpr int INFO_ROW_H = 18;
 
-// Wykres (sprite od HEADER_H do NAV_Y)
+// Wykres (obszar od HEADER_H do NAV_Y)
 static constexpr int CHART_H = NAV_Y - HEADER_H;
-static constexpr int PLOT_L = 44, PLOT_R = 470; // obszar danych w sprite
-static constexpr int PLOT_T = 30, PLOT_B = CHART_H - 24;
+static constexpr int PLOT_L = 52, PLOT_R = 460; // obszar danych na karcie
+static constexpr int PLOT_T = 52, PLOT_B = CHART_H - 32;
 static constexpr uint32_t CHART_SPAN_S = 24UL * 3600;
-static constexpr int TRACK_X0 = 130;
+static constexpr int TRACK_X0 = 100;
 static constexpr int TRACK_X1 = 310;
-static constexpr int KNOB_R = 12;
+static constexpr int KNOB_R = 9;
 // Przycisk "Auto" (jasność z fotorezystora) na prawo od suwaka
-static constexpr int AUTO_X = 398, AUTO_W = 74, AUTO_H = 30;
+static constexpr int AUTO_X = 390, AUTO_W = 72, AUTO_H = 26;
 
 // Jasność podświetlenia (PWM 0..255)
 static constexpr uint8_t BRIGHT_MIN =
@@ -97,26 +83,13 @@ static LGFX lcd;
 // ekran w 16 bitach to 300 KB - dlatego wszystkie elementy korzystają
 // z jednego wspólnego bufora, a większe obszary (wykres, ekran informacji)
 // są rysowane pasami: funkcja rysująca jest wywoływana raz na każdy pas
-// z clipem ograniczonym do niego, a gotowy pas trafia na ekran.
+// (Canvas przycina rysowanie do pasa), a gotowy pas trafia na ekran.
 static constexpr int BAND_PIXELS = SCR_W * 61; // 58,5 KB: wykres w 4 pasach,
-                                               // kafelek (234x106) w jednym
+                                               // kafelek w jednym
 static uint16_t *bandBuf = nullptr;
-static LGFX_Sprite bandSpr(&lcd);
-// Ten sam bufor, ale sprite o rozmiarze dokładnie bieżącego pasa (wiersz 0 =
-// wiersz bandY obszaru). Dla funkcji LovyanGFX, które nadpisują clip:
-// drawWideLine() ustawia własny clip i kończy clearClipRect(), więc
-// w bandSpr pisałaby poza bandBuf. Tu wyjście poza pas jest niemożliwe.
-static LGFX_Sprite bandLineSpr(&lcd);
-static int bandY = 0;
 
-// drawWideLine() we współrzędnych obszaru rysowanego przez drawBanded()
-static void bandWideLine(int x0, int y0, int x1, int y1, float r,
-                         uint16_t color) {
-  bandLineSpr.drawWideLine(x0, y0 - bandY, x1, y1 - bandY, r, color);
-}
-
-// Rysuje obszar w x h w punkcie (x0, y0) ekranu. draw(s) rysuje w s we
-// współrzędnych obszaru (0,0 = lewy górny róg), jak w zwykłym sprite.
+// Rysuje obszar w x h w punkcie (x0, y0) ekranu. draw(c) rysuje w c we
+// współrzędnych obszaru (0,0 = lewy górny róg); tło jest już narysowane.
 template <class F>
 static void drawBanded(int x0, int y0, int w, int h, F &&draw) {
   if (!bandBuf)
@@ -124,24 +97,22 @@ static void drawBanded(int x0, int y0, int w, int h, F &&draw) {
   const int rows = std::min(h, BAND_PIXELS / w);
   for (int by = 0; by < h; by += rows) {
     const int bh = std::min(rows, h - by);
-    // Sprite obejmuje cały obszar, ale bufor jest przesunięty tak, że wiersz
-    // by wypada na początku bandBuf; clip nie pozwala wyjść poza bieżący pas
-    bandSpr.setBuffer(bandBuf - by * w, w, h, 16);
-    bandSpr.setClipRect(0, by, w, bh);
-    bandLineSpr.setBuffer(bandBuf, w, bh, 16);
-    bandY = by;
-    draw(bandSpr);
+    Canvas c{bandBuf, w, by, by + bh, x0, y0};
+    uiBackground(c);
+    draw(c);
     lcd.pushImage(x0, y0 + by, w, bh, (const lgfx::swap565_t *)bandBuf);
   }
+}
+
+static void drawBackground() {
+  drawBanded(0, 0, SCR_W, SCR_H, [](Canvas &) {});
 }
 
 // Kolejność = kolejność przycisków na dolnym pasku
 enum class Screen : uint8_t { Main, Temp, Hum, Press, Info, Count };
 static constexpr int SCREEN_COUNT = (int)Screen::Count;
-static const char *const NAV_LABELS[SCREEN_COUNT] = {"Odczyty", "Temp.",
-                                                     "Wilg.", "Cisn.", "Info"};
-static const uint16_t NAV_COLORS[SCREEN_COUNT] = {C_GREEN, C_TEMP, C_HUM,
-                                                  C_PRESS, C_LABEL};
+static const char *const NAV_LABELS[SCREEN_COUNT] = {"ODCZYTY", "TEMP", "WILG",
+                                                     "CISN", "INFO"};
 static Screen screen = Screen::Main;
 static bool fullRedraw = true;
 static uint8_t ownMac[6];
@@ -157,14 +128,36 @@ static uint8_t autoTarget = BASE_FIRST_BOOT;
 // Kalibracja dotyku (zapisywana w NVS)
 
 static void runTouchCalibration(uint16_t cal[8]) {
-  lcd.fillScreen(C_BG);
-  lcd.setTextColor(C_TEXT, C_BG);
-  lcd.setTextDatum(textdatum_t::middle_center);
-  lcd.setFont(&fonts::FreeSansBold12pt7b);
-  lcd.drawString("Kalibracja dotyku", SCR_W / 2, 130);
-  lcd.setFont(&fonts::FreeSans9pt7b);
-  lcd.drawString("Dotknij kolejno wskazanych rogow ekranu", SCR_W / 2, 170);
-  lcd.calibrateTouch(cal, C_TEXT, C_BG, 20);
+  // Jednolite tło - calibrateTouch() czyści znaczniki jednym kolorem
+  drawBanded(0, 0, SCR_W, SCR_H, [](Canvas &c) {
+    uiFill(c, C_BLACK);
+    const char *title = "KALIBRACJA DOTYKU";
+    uiDotText(c, (SCR_W - uiDotTextWidth(title, 3)) / 2, 125, title, 3, C_TEXT);
+    uiText(c, SCR_W / 2, 175, "Dotknij kolejno wskazanych rogow ekranu",
+           C_LABEL, Align::Center);
+  });
+  lcd.calibrateTouch(cal, lcd.color888(0xFF, 0x4B, 0x1F),
+                     lcd.color888(0, 0, 0), 20);
+}
+
+// Ekran powitalny: tytuł i wiersz opisu
+static void drawSplash(const char *hint) {
+  drawBanded(0, 0, SCR_W, SCR_H, [&](Canvas &c) {
+    uiDotText(c, 24, 70, "STACJA", 7, C_TEXT);
+    uiDotText(c, 24, 134, "POGODOWA", 4, C_TEXT);
+    uiDot(c, 28, 200, 3.5f, C_ACCENT);
+    uiText(c, 42, 200, hint, C_TEXT);
+  });
+}
+
+// Pasek odliczania z kropek, left = pozostała część 0..1
+static void drawHoldBar(float left) {
+  static constexpr int DOTS = 54, PITCH = 8;
+  drawBanded(24, 222, DOTS * PITCH, 8, [&](Canvas &c) {
+    for (int i = 0; i < DOTS; i++)
+      uiDot(c, i * PITCH + 3, 4, 2.4f,
+            i < left * DOTS ? C_ACCENT : C_OFF);
+  });
 }
 
 static void initTouch() {
@@ -174,24 +167,13 @@ static void initTouch() {
   bool haveCal = prefs.getBytes("cal", cal, sizeof(cal)) == sizeof(cal);
 
   // Ekran startowy - przytrzymanie dotyku wymusza ponowną kalibrację
-  lcd.fillScreen(C_BG);
-  lcd.setTextColor(C_TEXT, C_BG);
-  lcd.setTextDatum(textdatum_t::middle_center);
-  lcd.setFont(&fonts::FreeSansBold18pt7b);
-  lcd.drawString("Stacja pogodowa", SCR_W / 2, 130);
-  lcd.setFont(&fonts::FreeSans9pt7b);
-  lcd.setTextColor(C_LABEL, C_BG);
-  lcd.drawString("Przytrzymaj ekran, aby skalibrowac dotyk", SCR_W / 2, 190);
+  drawSplash("Przytrzymaj ekran, aby skalibrowac dotyk");
 
   // Okno na przytrzymanie, widoczne jako pasek postępu. Wystarczy kilka
   // odczytów dotyku w całym oknie - XPT2046 gubi pojedyncze próbki, a palec
   // przyłożony już przed startem też się liczy.
   static constexpr uint32_t HOLD_WINDOW_MS = 3000;
   static constexpr int HOLD_HITS = 3;
-  static constexpr int BAR_W = 300, BAR_H = 8;
-  const int barX = (SCR_W - BAR_W) / 2, barY = 225;
-  lcd.drawRect(barX - 2, barY - 2, BAR_W + 4, BAR_H + 4, C_LABEL);
-
   bool forceCal = false;
   int hits = 0, samples = 0;
   uint32_t start = millis();
@@ -207,10 +189,7 @@ static void initTouch() {
         break;
       }
     }
-    lcd.fillRect(barX, barY, BAR_W - BAR_W * el / HOLD_WINDOW_MS, BAR_H,
-                 C_LABEL);
-    lcd.fillRect(barX + BAR_W - BAR_W * el / HOLD_WINDOW_MS, barY,
-                 BAR_W * el / HOLD_WINDOW_MS, BAR_H, C_BG);
+    drawHoldBar(1 - (float)el / HOLD_WINDOW_MS);
     delay(20);
   }
   Serial.printf("[DOTYK] Okno kalibracji: %d/%d odczytow z dotykiem, "
@@ -220,9 +199,7 @@ static void initTouch() {
 
   if (!haveCal || forceCal) {
     if (forceCal) { // poczekaj na puszczenie ekranu (300 ms bez dotyku)
-      lcd.fillRect(0, 170, SCR_W, 70, C_BG);
-      lcd.setTextColor(C_TEXT, C_BG);
-      lcd.drawString("Pusc ekran", SCR_W / 2, 200);
+      drawSplash("Pusc ekran");
       lgfx::touch_point_t tp;
       for (uint32_t freeSince = millis(); millis() - freeSince < 300;) {
         if (lcd.getTouchRaw(&tp, 1))
@@ -355,138 +332,183 @@ static bool isStale(const SensorData &d) {
 }
 
 static void drawHeader(const char *title, const SensorData &d) {
-  drawBanded(0, 0, SCR_W, HEADER_H, [&](LGFX_Sprite &s) {
-    s.fillScreen(C_HEADER);
-    s.setFont(&fonts::FreeSansBold12pt7b);
-    s.setTextColor(C_TEXT);
-    s.setTextDatum(textdatum_t::middle_left);
-    s.drawString(title, 12, HEADER_H / 2);
+  drawBanded(0, 0, SCR_W, HEADER_H, [&](Canvas &c) {
+    uiDotText(c, 14, 8, title, 3, C_TEXT);
 
     const char *status;
-    uint16_t color;
+    uint32_t color = C_ACCENT;
     if (!d.valid) {
-      status = "Czekam na dane";
-      color = C_YELLOW;
+      status = "CZEKAM NA DANE";
     } else if (isStale(d)) {
-      status = "Brak danych";
-      color = C_RED;
+      status = "BRAK DANYCH";
     } else {
-      status = "Online";
-      color = C_GREEN;
+      status = "ONLINE";
+      color = C_TEXT;
     }
-    s.setFont(&fonts::FreeSans9pt7b);
-    s.setTextColor(color);
-    s.setTextDatum(textdatum_t::middle_right);
-    s.drawString(status, SCR_W - 12, HEADER_H / 2);
-    int tw = s.textWidth(status);
-    s.fillCircle(SCR_W - 12 - tw - 12, HEADER_H / 2, 5, color);
+    const int x = SCR_W - 14, y = HEADER_H / 2;
+    uiText(c, x, y, status, color, Align::Right);
+    uiDot(c, x - uiTextWidth(status) - 11, y, 3.5f, color);
   });
 }
 
 static void drawFooter(const SensorData &d) {
-  drawBanded(0, FOOTER_Y, SCR_W, FOOTER_H, [&](LGFX_Sprite &s) {
+  drawBanded(0, FOOTER_Y, SCR_W, FOOTER_H, [&](Canvas &c) {
     char buf[64], age[24];
-    s.fillScreen(C_BG);
-    s.setFont(&fonts::Font2);
-    s.setTextColor(C_LABEL);
-    s.setTextDatum(textdatum_t::middle_left);
-    snprintf(buf, sizeof(buf), "Ostatni odczyt: %s",
-             formatAge(age, sizeof(age), d));
-    s.drawString(buf, 8, FOOTER_H / 2);
+    snprintf(buf, sizeof(buf), "Odczyt: %s", formatAge(age, sizeof(age), d));
+    uiText(c, 14, FOOTER_H / 2, buf, C_LABEL);
     if (d.hasRssi)
-      snprintf(buf, sizeof(buf), "Pakiety: %lu   RSSI: %d dBm",
+      snprintf(buf, sizeof(buf), "Pakiety: %lu  RSSI: %d dBm",
                (unsigned long)d.packets, d.rssi);
     else
       snprintf(buf, sizeof(buf), "Pakiety: %lu", (unsigned long)d.packets);
-    s.setTextDatum(textdatum_t::middle_right);
-    s.drawString(buf, SCR_W - 8, FOOTER_H / 2);
+    uiText(c, SCR_W - 14, FOOTER_H / 2, buf, C_LABEL, Align::Right);
   });
 }
 
-// Kafelek z pojedynczym pomiarem. barPct < 0 - bez paska.
-static void drawTile(int col, int row, const char *label, uint16_t accent,
-                     const char *value, const char *unit, bool degree,
-                     const char *sub, int barPct, bool stale) {
-  drawBanded(TILE_X[col], TILE_Y[row], TILE_W, TILE_H, [&](LGFX_Sprite &s) {
-    s.fillScreen(C_BG);
-    s.fillRoundRect(0, 0, TILE_W, TILE_H, 10, C_TILE);
-    s.fillRoundRect(14, 14, 4, 18, 2, accent);
+// Matryca kropek cols x rows wypełniona od lewej w pct procentach
+// (akcent, gdy bateria jest prawie pusta)
+static void dotBattery(Canvas &c, int x, int y, int cols, int rows, int pitch,
+                       int pct, bool stale) {
+  pct = constrain(pct, 0, 100);
+  const int lit = (cols * rows * pct + 99) / 100;
+  const uint32_t on = stale ? C_DIM : pct > 20 ? C_TEXT : C_ACCENT;
+  for (int i = 0; i < cols * rows; i++)
+    uiDot(c, x + i / rows * pitch, y + (rows - 1 - i % rows) * pitch,
+          pitch * 0.36f, i < lit ? on : C_OFF);
+}
 
-    s.setFont(&fonts::FreeSans9pt7b);
-    s.setTextColor(C_LABEL);
-    s.setTextDatum(textdatum_t::middle_left);
-    s.drawString(label, 26, 23);
+// Średnie z ostatnich 24 h w SPARK_BINS przedziałach (miniwykresy kafelków)
+static constexpr int SPARK_BINS = 12;
+struct Spark {
+  float v[SPARK_BINS];
+  bool ok[SPARK_BINS];
+  float lo, hi;
+  int last; // ostatni przedział z danymi, -1 = brak danych
+};
+static void loadSpark(uint8_t flag, float minSpan, Spark &sp);
 
-    const int baseY = 76;
-    s.setFont(&fonts::FreeSansBold24pt7b);
-    s.setTextColor(stale ? C_LABEL : C_TEXT);
-    s.setTextDatum(textdatum_t::baseline_left);
-    s.drawString(value, 14, baseY);
-    int x = 14 + s.textWidth(value) + 6;
+// Miniwykres z kropek: temperatura w ostatniej dobie
+static void drawSparkLine(Canvas &c, const Spark &sp, int x, int y, int w,
+                          int h, bool stale) {
+  const float dx = (float)w / (SPARK_BINS - 1);
+  if (sp.last < 0) { // brak danych - zgaszona linia
+    DotPath p(c, 5, 1.4f);
+    p.moveTo(x, y + h / 2, C_OFF);
+    p.lineTo(x + w, y + h / 2, C_OFF);
+    return;
+  }
+  auto yOf = [&](int i) {
+    return y + h - (sp.v[i] - sp.lo) / (sp.hi - sp.lo) * h;
+  };
+  const uint32_t color = stale ? C_DIM : C_TEXT;
+  DotPath p(c, 4.5f, 1.3f);
+  for (int i = 0; i <= sp.last; i++) {
+    if (!sp.ok[i])
+      continue;
+    if (i && sp.ok[i - 1])
+      p.lineTo(x + i * dx, yOf(i), color);
+    else
+      p.moveTo(x + i * dx, yOf(i), color);
+  }
+  if (!stale) {
+    const float ex = x + sp.last * dx, ey = yOf(sp.last);
+    uiDot(c, ex, ey, 2.6f, C_ACCENT);
+    uiRing(c, ex, ey, 6, 1.2f, C_ACCENT);
+  }
+}
 
-    s.setFont(&fonts::FreeSans12pt7b);
-    s.setTextColor(C_LABEL);
-    if (degree) { // fonty GFX nie mają znaku stopnia - rysujemy kółko
-      s.drawCircle(x + 4, baseY - 30, 4, C_LABEL);
-      s.drawCircle(x + 4, baseY - 30, 3, C_LABEL);
-      x += 12;
-    }
-    s.drawString(unit, x, baseY);
+// Miniwykres słupkowy z kropek: ciśnienie w ostatniej dobie
+static void drawSparkBars(Canvas &c, const Spark &sp, int x, int y, int pitch,
+                          int rows, bool stale) {
+  for (int i = 0; i < SPARK_BINS; i++) {
+    int lit = 0;
+    if (sp.ok[i])
+      lit = 1 + (int)lroundf((sp.v[i] - sp.lo) / (sp.hi - sp.lo) * (rows - 1));
+    const uint32_t on = stale ? C_DIM : i == sp.last ? C_ACCENT : C_TEXT;
+    for (int r = 0; r < rows; r++)
+      uiDot(c, x + i * pitch, y + (rows - 1 - r) * pitch, pitch * 0.36f,
+            r < lit ? on : C_OFF);
+  }
+}
 
-    if (sub) {
-      s.setFont(&fonts::FreeSans9pt7b);
-      s.setTextDatum(textdatum_t::baseline_left);
-      s.drawString(sub, 14, TILE_H - 10);
-    }
+// Wskaźnik pierścieniowy z kroplą w środku: wilgotność 0..100 %
+static void drawHumidityRing(Canvas &c, int cx, int cy, int r, int pct,
+                             bool stale) {
+  static constexpr int DOTS = 36;
+  const int lit = (constrain(pct, 0, 100) * DOTS + 50) / 100;
+  for (int i = 0; i < DOTS; i++) {
+    const float a = i * 2 * (float)M_PI / DOTS;
+    uint32_t color = C_OFF;
+    if (i < lit)
+      color = stale ? C_DIM : i >= lit - 4 ? C_ACCENT : C_TEXT;
+    uiDot(c, cx + r * sinf(a), cy - r * cosf(a), 1.8f, color);
+  }
+  static const uint8_t DROP[9] = {0x08, 0x08, 0x14, 0x14, 0x22,
+                                  0x41, 0x41, 0x22, 0x1C};
+  for (int row = 0; row < 9; row++)
+    for (int col = 0; col < 7; col++)
+      if (DROP[row] >> col & 1)
+        uiDot(c, cx + (col - 3) * 3, cy + (row - 4) * 3, 1.1f,
+              stale ? C_DIM : C_TEXT);
+}
 
-    if (barPct >= 0) {
-      if (barPct > 100)
-        barPct = 100;
-      const int bw = 100, bh = 14, bx = TILE_W - bw - 14,
-                by = TILE_H - 10 - bh + 2;
-      uint16_t c = barPct > 50 ? C_GREEN : (barPct > 20 ? C_YELLOW : C_RED);
-      if (stale)
-        c = C_LABEL;
-      s.drawRoundRect(bx, by, bw, bh, 4, C_LABEL);
-      s.fillRect(bx + bw, by + 4, 3, bh - 8, C_LABEL); // "biegun" baterii
-      int fw = (bw - 4) * barPct / 100;
-      if (fw > 0)
-        s.fillRoundRect(bx + 2, by + 2, fw, bh - 4, 2, c);
-    }
+// Kafelek z pojedynczym pomiarem. visual(c) rysuje grafikę po prawej stronie.
+template <class F>
+static void drawTile(int col, int row, const char *label, const char *value,
+                     const char *unit, bool stale, F &&visual) {
+  drawBanded(TILE_X[col], TILE_Y[row], TILE_W, TILE_H, [&](Canvas &c) {
+    uiCard(c, 0, 0, TILE_W, TILE_H, CARD_R);
+    char num[4];
+    snprintf(num, sizeof(num), "%02d", row * 2 + col + 1);
+    uiText(c, 14, 17, num, C_LABEL);
+    uiText(c, 38, 17, label, C_TEXT);
+    uiDotText(c, 14, 36, value, 5, stale ? C_DIM : C_TEXT);
+    uiText(c, 14, 89, unit, C_LABEL);
+    visual(c);
   });
 }
 
 static void drawMainTiles(const SensorData &d) {
-  char v[16], sub[24];
-  bool stale = isStale(d);
+  char v[16], unit[24];
+  const bool stale = isStale(d);
+  static Spark sp;
 
   if (d.hasT)
     snprintf(v, sizeof(v), "%.1f", d.t);
   else
     strcpy(v, "---");
-  drawTile(0, 0, "Temperatura", C_TEMP, v, "C", true, nullptr, -1, stale);
+  loadSpark(HF_T, 2, sp);
+  drawTile(0, 0, "TEMPERATURA", v, UI_DEG "C", stale, [&](Canvas &c) {
+    drawSparkLine(c, sp, 156, 40, 56, 44, stale);
+  });
 
   if (d.hasH)
     snprintf(v, sizeof(v), "%d", d.h);
   else
     strcpy(v, "---");
-  drawTile(1, 0, "Wilgotnosc", C_HUM, v, "%", false, nullptr, -1, stale);
+  drawTile(1, 0, "WILGOTNOSC", v, "%", stale, [&](Canvas &c) {
+    drawHumidityRing(c, 182, 57, 34, d.hasH ? d.h : 0, stale);
+  });
 
   if (d.hasP)
     snprintf(v, sizeof(v), "%d", d.p);
   else
     strcpy(v, "---");
-  drawTile(0, 1, "Cisnienie", C_PRESS, v, "hPa", false, nullptr, -1, stale);
+  loadSpark(HF_P, 4, sp);
+  drawTile(0, 1, "CISNIENIE", v, "hPa", stale, [&](Canvas &c) {
+    drawSparkBars(c, sp, 157, 36, 5, 11, stale);
+  });
 
   if (d.hasBat) {
     snprintf(v, sizeof(v), "%d", d.bat);
-    snprintf(sub, sizeof(sub), "%.2f V", d.batV);
+    snprintf(unit, sizeof(unit), "%%  %.2f V", d.batV);
   } else {
     strcpy(v, "---");
-    sub[0] = '\0';
+    strcpy(unit, "%");
   }
-  drawTile(1, 1, "Bateria nadajnika", C_GREEN, v, "%", false, sub,
-           d.hasBat ? d.bat : -1, stale);
+  drawTile(1, 1, "BATERIA NADAJNIKA", v, unit, stale, [&](Canvas &c) {
+    dotBattery(c, 147, 41, 12, 5, 6, d.hasBat ? d.bat : 0, stale);
+  });
 }
 
 // Zmiana napięcia baterii w ciągu ostatnich 24 h (z historii). Liczona
@@ -519,76 +541,65 @@ static void updateBatteryTrend() {
   batTrendValid = true;
 }
 
-static void drawInfoRow(LGFX_Sprite &s, int row, const char *label,
-                        const char *value, uint16_t valueColor = C_TEXT) {
+static void drawInfoRow(Canvas &c, int row, const char *label,
+                        const char *value, uint32_t valueColor = C_TEXT) {
   const int y = INFO_ROW0 + row * INFO_ROW_H;
-  s.setFont(&fonts::FreeSans9pt7b);
-  s.setTextDatum(textdatum_t::middle_left);
-  s.setTextColor(C_LABEL);
-  s.drawString(label, 20, y);
-  s.setTextColor(valueColor);
-  s.drawString(value, 220, y);
+  uiText(c, 22, y, label, C_LABEL);
+  uiText(c, 200, y, value, valueColor);
 }
 
 static void drawInfo(const SensorData &d) {
-  drawBanded(0, HEADER_H, SCR_W, INFO_H, [&](LGFX_Sprite &s) {
+  drawBanded(0, HEADER_H, SCR_W, INFO_H, [&](Canvas &c) {
     char buf[48];
-    s.fillScreen(C_BG);
+    uiCard(c, MARGIN, 0, SCR_W - 2 * MARGIN, INFO_H - 4, CARD_R);
     bool stale = isStale(d);
 
     // Stan baterii nadajnika
     if (d.hasBat) {
-      int pct = constrain(d.bat, 0, 100);
-      uint16_t c = stale ? C_LABEL
-                         : (pct > 50 ? C_GREEN : (pct > 20 ? C_YELLOW : C_RED));
       snprintf(buf, sizeof(buf), "%d %%", d.bat);
-      drawInfoRow(s, 0, "Bateria nadajnika", buf, c);
-      const int bw = 90, bh = 14, bx = 330, by = INFO_ROW0 - bh / 2;
-      s.drawRoundRect(bx, by, bw, bh, 4, C_LABEL);
-      s.fillRect(bx + bw, by + 4, 3, bh - 8, C_LABEL);
-      int fw = (bw - 4) * pct / 100;
-      if (fw > 0)
-        s.fillRoundRect(bx + 2, by + 2, fw, bh - 4, 2, c);
+      drawInfoRow(c, 0, "Bateria nadajnika", buf,
+                  stale ? C_DIM : d.bat > 20 ? C_TEXT : C_ACCENT);
+      dotBattery(c, 262, INFO_ROW0 - 4, 40, 3, 5, d.bat, stale);
 
       int len = snprintf(buf, sizeof(buf), "%.2f V", d.batV);
       if (batTrendValid)
-        snprintf(buf + len, sizeof(buf) - len, "   (%+.2f V / %lu h)",
+        snprintf(buf + len, sizeof(buf) - len, "  (%+.2f V / %lu h)",
                  batTrendMv / 1000.0f,
                  (unsigned long)((batTrendSpan + 1800) / 3600));
-      drawInfoRow(s, 1, "Napiecie baterii", buf);
+      drawInfoRow(c, 1, "Napiecie baterii", buf);
     } else {
-      drawInfoRow(s, 0, "Bateria nadajnika", "---");
-      drawInfoRow(s, 1, "Napiecie baterii", "---");
+      drawInfoRow(c, 0, "Bateria nadajnika", "---");
+      drawInfoRow(c, 1, "Napiecie baterii", "---");
     }
     char age[24];
-    drawInfoRow(s, 2, "Ostatni odczyt", formatAge(age, sizeof(age), d),
-                stale ? C_RED : C_TEXT);
+    drawInfoRow(c, 2, "Ostatni odczyt", formatAge(age, sizeof(age), d),
+                stale ? C_ACCENT : C_TEXT);
 
     snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", ownMac[0],
              ownMac[1], ownMac[2], ownMac[3], ownMac[4], ownMac[5]);
-    drawInfoRow(s, 3, "MAC odbiornika", buf);
+    drawInfoRow(c, 3, "MAC odbiornika", buf);
     snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X  (kanal %d)",
              SENDER_MAC[0], SENDER_MAC[1], SENDER_MAC[2], SENDER_MAC[3],
              SENDER_MAC[4], SENDER_MAC[5], ESPNOW_CHANNEL);
-    drawInfoRow(s, 4, "MAC nadajnika", buf);
+    drawInfoRow(c, 4, "MAC nadajnika", buf);
     snprintf(buf, sizeof(buf), "%d mV  (korekta %+d%%)", (int)lightMv,
              lightCorrection((int)lightMv) * 100 / 255);
-    drawInfoRow(s, 5, "Czujnik swiatla", buf);
+    drawInfoRow(c, 5, "Czujnik swiatla", buf);
     snprintf(buf, sizeof(buf), "%lu", (unsigned long)d.packets);
-    drawInfoRow(s, 6, "Odebrane pakiety", buf);
+    drawInfoRow(c, 6, "Odebrane pakiety", buf);
     if (d.hasRssi)
       snprintf(buf, sizeof(buf), "%d dBm", d.rssi);
     else
       strcpy(buf, "---");
-    drawInfoRow(s, 7, "Ostatni RSSI", buf);
+    drawInfoRow(c, 7, "Ostatni RSSI", buf);
     uint32_t up = millis() / 1000;
     snprintf(buf, sizeof(buf), "%lu d %02lu:%02lu:%02lu",
              (unsigned long)(up / 86400), (unsigned long)(up / 3600 % 24),
              (unsigned long)(up / 60 % 60), (unsigned long)(up % 60));
-    drawInfoRow(s, 8, "Czas pracy", buf);
+    drawInfoRow(c, 8, "Czas pracy", buf);
     snprintf(buf, sizeof(buf), "%lu kB",
              (unsigned long)(ESP.getFreeHeap() / 1024));
-    drawInfoRow(s, 9, "Wolna pamiec", buf);
+    drawInfoRow(c, 9, "Wolna pamiec", buf);
   });
 }
 
@@ -598,22 +609,19 @@ static void drawInfo(const SensorData &d) {
 struct MetricInfo {
   const char *title;
   const char *unit;
-  bool degree;  // rysować znak stopnia przed jednostką
   int decimals; // miejsca po przecinku w podsumowaniu
-  uint16_t color;
   uint8_t flag; // HF_*
   // Szerokość wygładzania [s] (sigma jądra Gaussa), 0 = bez wygładzania.
   // Wilgotność i ciśnienie są zapisywane w pełnych jednostkach - bez
   // wygładzania powolna zmiana wygląda jak schodki co 1 %/1 hPa.
   uint16_t smoothS;
-  // Kolor krzywej dla wartości ujemnych, 0 = jak dla dodatnich (m.color)
-  uint16_t negColor;
+  bool negAccent; // wartości ujemne w kolorze akcentu
 };
 
 static const MetricInfo METRICS[3] = {
-    {"Temperatura - 24 h", "C", true, 1, C_TEMP, HF_T, 0, C_RED},
-    {"Wilgotnosc - 24 h", "%", false, 0, C_HUM, HF_H, 30 * 60, 0},
-    {"Cisnienie - 24 h", "hPa", false, 0, C_PRESS, HF_P, 60 * 60, 0},
+    {"TEMPERATURA 24H", UI_DEG "C", 1, HF_T, 0, true},
+    {"WILGOTNOSC 24H", "%", 0, HF_H, 30 * 60, false},
+    {"CISNIENIE 24H", "hPa", 0, HF_P, 60 * 60, false},
 };
 
 struct ChartPoint {
@@ -632,7 +640,7 @@ static uint32_t chartEndFor(time_t now) {
 }
 
 // Wczytuje odczyty z przedziału [from, to] - od najstarszego.
-static int loadChartPoints(const MetricInfo &m, uint32_t from, uint32_t to) {
+static int loadChartPoints(uint8_t flag, uint32_t from, uint32_t to) {
   int n = 0;
   HistoryEntry e;
   for (int i = historyCount() - 1, scanned = 0;
@@ -641,18 +649,48 @@ static int loadChartPoints(const MetricInfo &m, uint32_t from, uint32_t to) {
       continue;
     if (e.time < from)
       break;
-    if (e.time > to || !(e.flags & m.flag))
+    if (e.time > to || !(e.flags & flag))
       continue;
     // Czas musi ściśle rosnąć: dwa odczyty z tej samej sekundy (powtórzony
-    // pakiet) dałyby dzielenie przez zero w curveSlopes(), a współrzędne NaN
-    // zawieszają drawWideLine()
+    // pakiet) dałyby dzielenie przez zero w curveSlopes() i współrzędne NaN
     if (n && e.time >= chartPts[n - 1].t)
       continue;
-    float v = m.flag == HF_T ? e.t10 / 10.0f : (m.flag == HF_H ? e.h : e.p);
+    float v = flag == HF_T ? e.t10 / 10.0f : (flag == HF_H ? e.h : e.p);
     chartPts[n++] = {e.time, v};
   }
   std::reverse(chartPts, chartPts + n);
   return n;
+}
+
+// Korzysta z chartPts - wykres dobowy i tak wczytuje punkty przed rysowaniem
+static void loadSpark(uint8_t flag, float minSpan, Spark &sp) {
+  int cnt[SPARK_BINS] = {};
+  sp = {};
+  sp.last = -1;
+  const uint32_t now = (uint32_t)timeNow();
+  if (!now)
+    return;
+  const uint32_t from = now - CHART_SPAN_S;
+  const int n = loadChartPoints(flag, from, now);
+  for (int i = 0; i < n; i++) {
+    const int b = std::min((int)((chartPts[i].t - from) /
+                                 (CHART_SPAN_S / SPARK_BINS)),
+                           SPARK_BINS - 1);
+    sp.v[b] += chartPts[i].v;
+    cnt[b]++;
+  }
+  for (int b = 0; b < SPARK_BINS; b++) {
+    if (!cnt[b])
+      continue;
+    sp.v[b] /= cnt[b];
+    sp.ok[b] = true;
+    sp.lo = sp.last < 0 ? sp.v[b] : std::min(sp.lo, sp.v[b]);
+    sp.hi = sp.last < 0 ? sp.v[b] : std::max(sp.hi, sp.v[b]);
+    sp.last = b;
+  }
+  const float pad = (minSpan - (sp.hi - sp.lo)) / 2;
+  if (pad > 0) // małe wahania nie wypełniają całej wysokości
+    sp.lo -= pad, sp.hi += pad;
 }
 
 // Przerwa w danych: między odczytami brakuje co najmniej jednego pakietu
@@ -719,36 +757,33 @@ static void curveSlopes(const float *x, const float *y, int n, float *m) {
 }
 
 // Napis wyśrodkowany w obszarze wykresu
-static void chartMessage(LGFX_Sprite &s, const char *line1, const char *line2) {
-  s.setFont(&fonts::FreeSans9pt7b);
-  s.setTextDatum(textdatum_t::middle_center);
-  s.setTextColor(C_LABEL);
-  s.drawString(line1, (PLOT_L + PLOT_R) / 2, (PLOT_T + PLOT_B) / 2 - 12);
+static void chartMessage(Canvas &c, const char *line1, const char *line2) {
+  const int x = SCR_W / 2, y = (PLOT_T + PLOT_B) / 2;
+  uiText(c, x, y - 10, line1, C_TEXT, Align::Center);
   if (line2)
-    s.drawString(line2, (PLOT_L + PLOT_R) / 2, (PLOT_T + PLOT_B) / 2 + 12);
+    uiText(c, x, y + 10, line2, C_LABEL, Align::Center);
+}
+
+// Kropkowane linie siatki (pojedyncze piksele co 4 px)
+static void gridH(Canvas &c, int y, uint32_t color) {
+  for (int x = PLOT_L; x <= PLOT_R; x += 4)
+    c.set(x, y, color);
+}
+static void gridV(Canvas &c, int x, uint32_t color) {
+  for (int y = PLOT_B; y >= PLOT_T; y -= 4)
+    c.set(x, y, color);
 }
 
 // Rysuje wykres z n punktów wczytanych już do chartPts/chartFit. Wywoływane
 // raz na każdy pas ekranu (drawBanded), więc bez wczytywania danych.
-static void renderChart(LGFX_Sprite &s, const MetricInfo &m, uint32_t start,
+static void renderChart(Canvas &c, const MetricInfo &m, uint32_t start,
                         int n) {
-  s.fillScreen(C_BG);
+  uiCard(c, MARGIN, 0, SCR_W - 2 * MARGIN, CHART_H - 4, CARD_R);
   if (!chartEnd) {
-    chartMessage(s, "Zegar niezsynchronizowany",
+    chartMessage(c, "Zegar niezsynchronizowany",
                  "wykres dostepny po synchronizacji NTP");
     return;
   }
-
-  // Jednostka nad osią Y
-  s.setFont(&fonts::FreeSans9pt7b);
-  s.setTextColor(m.color);
-  s.setTextDatum(textdatum_t::middle_left);
-  int ux = 8;
-  if (m.degree) {
-    s.drawCircle(ux + 3, 8, 3, m.color);
-    ux += 9;
-  }
-  s.drawString(m.unit, ux, 12);
 
   // Zakres osi Y: pełne jednostki obejmujące wszystkie odczyty, min. 2
   // jednostki
@@ -772,26 +807,21 @@ static void renderChart(LGFX_Sprite &s, const MetricInfo &m, uint32_t start,
         lo--;
     }
 
-    char buf[64];
-    const int dec = m.decimals;
-    snprintf(buf, sizeof(buf), "min %.*f    max %.*f    teraz %.*f", dec, vmin,
-             dec, vmax, dec, chartPts[n - 1].v);
-    s.setTextColor(C_TEXT);
-    s.setTextDatum(textdatum_t::middle_right);
-    s.drawString(buf, PLOT_R, 12);
+    // Nad wykresem: bieżąca wartość, po prawej minimum i maksimum
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.*f", m.decimals, chartPts[n - 1].v);
+    const int x = uiDotText(c, 20, 13, buf, 4, C_TEXT);
+    uiText(c, x + 8, 34, m.unit, C_LABEL);
+    snprintf(buf, sizeof(buf), "%.*f", m.decimals, vmin);
+    uiText(c, 270, 27, "MIN", C_LABEL);
+    uiDotText(c, 300, 20, buf, 2, C_TEXT);
+    snprintf(buf, sizeof(buf), "%.*f", m.decimals, vmax);
+    uiText(c, 370, 27, "MAX", C_LABEL);
+    uiDotText(c, 400, 20, buf, 2, C_TEXT);
   }
 
   const float pxPerUnit = n ? (float)(PLOT_B - PLOT_T) / (hi - lo) : 0;
   const float pxPerSec = (float)(PLOT_R - PLOT_L) / CHART_SPAN_S;
-  auto yOf = [&](float v) {
-    return (int)lroundf(PLOT_B - (v - lo) * pxPerUnit);
-  };
-  auto xOf = [&](uint32_t t) {
-    return (int)lroundf(PLOT_L + (int32_t)(t - start) * pxPerSec);
-  };
-
-  s.setFont(&fonts::Font2);
-  s.setTextColor(C_LABEL);
 
   // Siatka pozioma co 1 jednostkę, opisy co 1/2/5/10... jednostek - tak,
   // żeby się nie nakładały
@@ -803,56 +833,47 @@ static void renderChart(LGFX_Sprite &s, const MetricInfo &m, uint32_t start,
         labelStep = st;
         break;
       }
-    const bool everyUnit = pxPerUnit >= 4;
-    s.setTextDatum(textdatum_t::middle_right);
+    const bool everyUnit = pxPerUnit >= 6;
     for (int v = lo; v <= hi; v++) {
       const bool major = v % labelStep == 0;
       if (!major && !everyUnit)
         continue;
-      const int y = yOf(v);
-      s.drawFastHLine(PLOT_L, y, PLOT_R - PLOT_L + 1,
-                      major ? C_GRID_MAJOR : C_GRID);
+      const int y = lroundf(PLOT_B - (v - lo) * pxPerUnit);
+      gridH(c, y, major ? C_DIM : C_OFF);
       if (major) {
         char lb[8];
         snprintf(lb, sizeof(lb), "%d", v);
-        s.drawString(lb, PLOT_L - 5, y);
+        uiText(c, PLOT_L - 7, y, lb, C_LABEL, Align::Right);
       }
     }
   }
 
   // Siatka pionowa co 1 h, opis co 2 h; o północy data zamiast godziny
-  s.setTextDatum(textdatum_t::top_center);
   for (int h = 0; h <= 24; h++) {
     const uint32_t t = start + h * 3600;
     const time_t tt = t;
     struct tm lt;
     localtime_r(&tt, &lt);
-    const int x = xOf(t);
+    const int x = lroundf(PLOT_L + h * 3600 * pxPerSec);
     const bool midnight = lt.tm_hour == 0;
-    s.drawFastVLine(x, PLOT_T, PLOT_B - PLOT_T + 1,
-                    midnight ? C_LABEL
-                             : (lt.tm_hour % 2 ? C_GRID : C_GRID_MAJOR));
-    s.drawFastVLine(x, PLOT_B, 4, C_LABEL);
+    gridV(c, x, midnight ? C_LABEL : lt.tm_hour % 2 ? C_OFF : C_DIM);
     if (lt.tm_hour % 2 == 0) {
       char lb[8];
       if (midnight)
         snprintf(lb, sizeof(lb), "%d.%02d", lt.tm_mday, lt.tm_mon + 1);
       else
         snprintf(lb, sizeof(lb), "%d", lt.tm_hour);
-      s.setTextColor(midnight ? C_TEXT : C_LABEL);
-      s.drawString(lb, x, PLOT_B + 6);
+      uiText(c, x, PLOT_B + 13, lb, midnight ? C_TEXT : C_LABEL, Align::Center);
     }
   }
-  s.drawFastHLine(PLOT_L, PLOT_B, PLOT_R - PLOT_L + 1, C_LABEL);
-  s.drawFastVLine(PLOT_L, PLOT_T, PLOT_B - PLOT_T + 1, C_LABEL);
 
   if (!n) {
-    chartMessage(s, "Brak odczytow z ostatnich 24 h", nullptr);
+    chartMessage(c, "Brak odczytow z ostatnich 24 h", nullptr);
     return;
   }
 
-  // Płynna krzywa przez wygładzone punkty, osobno dla każdego ciągłego
-  // fragmentu - przerwa, gdy między odczytami brakuje pakietów
+  // Płynna krzywa z kropek przez wygładzone punkty, osobno dla każdego
+  // ciągłego fragmentu - przerwa, gdy między odczytami brakuje pakietów
   static float px[CHART_MAX_POINTS], py[CHART_MAX_POINTS],
       slope[CHART_MAX_POINTS];
   for (int i = 0; i < n; i++) {
@@ -863,40 +884,30 @@ static void renderChart(LGFX_Sprite &s, const MetricInfo &m, uint32_t start,
   // oznacza wartość ujemną
   const float zeroY = PLOT_B + lo * pxPerUnit;
   auto colorAt = [&](float y) {
-    return m.negColor && y > zeroY ? m.negColor : m.color;
+    return m.negAccent && y > zeroY ? C_ACCENT : C_TEXT;
   };
+  DotPath path(c, 5, 1.6f);
   for (int seg0 = 0; seg0 < n;) {
     int seg1 = seg0;
     while (seg1 + 1 < n && linked(seg1))
       seg1++;
-    const int cnt = seg1 - seg0 + 1;
-    if (cnt == 1) { // pojedynczy odczyt
-      s.fillCircle(lroundf(px[seg0]), lroundf(py[seg0]), 2, colorAt(py[seg0]));
-    } else {
-      curveSlopes(px + seg0, py + seg0, cnt, slope + seg0);
-      int x0 = lroundf(px[seg0]), y0 = lroundf(py[seg0]);
-      float yPrev = py[seg0];
-      for (int i = seg0; i < seg1; i++) {
-        const float h = px[i + 1] - px[i];
-        const int steps = std::max(1, (int)(h / 2)); // odcinki co ok. 2 px
-        for (int k = 1; k <= steps; k++) {
-          const float u = (float)k / steps, u2 = u * u, u3 = u2 * u;
-          const float y =
-              (2 * u3 - 3 * u2 + 1) * py[i] + (u3 - 2 * u2 + u) * h * slope[i] +
-              (-2 * u3 + 3 * u2) * py[i + 1] + (u3 - u2) * h * slope[i + 1];
-          const int x1 = lroundf(px[i] + u * h), y1 = lroundf(y);
-          // Kolor wg środka odcinka (odcinki mają ok. 2 px, więc zmiana
-          // koloru wypada praktycznie dokładnie na linii zera)
-          bandWideLine(x0, y0, x1, y1, 1.0f, colorAt((yPrev + y) / 2));
-          x0 = x1, y0 = y1, yPrev = y;
-        }
+    curveSlopes(px + seg0, py + seg0, seg1 - seg0 + 1, slope + seg0);
+    path.moveTo(px[seg0], py[seg0], colorAt(py[seg0]));
+    for (int i = seg0; i < seg1; i++) {
+      const float h = px[i + 1] - px[i];
+      const int steps = std::max(1, (int)(h / 2)); // odcinki co ok. 2 px
+      for (int k = 1; k <= steps; k++) {
+        const float u = (float)k / steps, u2 = u * u, u3 = u2 * u;
+        const float y =
+            (2 * u3 - 3 * u2 + 1) * py[i] + (u3 - 2 * u2 + u) * h * slope[i] +
+            (-2 * u3 + 3 * u2) * py[i + 1] + (u3 - u2) * h * slope[i + 1];
+        path.lineTo(px[i] + u * h, y, colorAt(y));
       }
     }
     seg0 = seg1 + 1;
   }
-  const int lx = lroundf(px[n - 1]), ly = lroundf(py[n - 1]);
-  s.fillCircle(lx, ly, 4, colorAt(py[n - 1]));
-  s.drawCircle(lx, ly, 4, C_TEXT);
+  uiDot(c, px[n - 1], py[n - 1], 3.2f, C_ACCENT);
+  uiRing(c, px[n - 1], py[n - 1], 7, 1.4f, C_ACCENT);
 }
 
 static void drawChart(const MetricInfo &m) {
@@ -904,31 +915,32 @@ static void drawChart(const MetricInfo &m) {
   const uint32_t start = chartEnd - CHART_SPAN_S;
   int n = 0;
   if (chartEnd) {
-    n = loadChartPoints(m, start, chartEnd);
+    n = loadChartPoints(m.flag, start, chartEnd);
     if (n)
       smoothChart(n, m.smoothS);
   }
   drawBanded(0, HEADER_H, SCR_W, CHART_H,
-             [&](LGFX_Sprite &s) { renderChart(s, m, start, n); });
+             [&](Canvas &c) { renderChart(c, m, start, n); });
 }
 
 // ---------------------------------------------------------------------------
 // Dolny pasek przycisków
 
 static void drawNav() {
-  drawBanded(0, NAV_Y, SCR_W, NAV_H, [&](LGFX_Sprite &s) {
-    const int bw = SCR_W / SCREEN_COUNT;
-    s.fillScreen(C_BG);
-    s.setFont(&fonts::FreeSans9pt7b);
-    s.setTextDatum(textdatum_t::middle_center);
+  drawBanded(0, NAV_Y, SCR_W, NAV_H, [&](Canvas &c) {
     for (int i = 0; i < SCREEN_COUNT; i++) {
       const bool active = i == (int)screen;
-      const int x = i * bw + 2, w = bw - 4;
-      s.fillRoundRect(x, 2, w, NAV_H - 4, 6, active ? C_TILE : C_NAV);
-      s.fillRoundRect(x + 10, 2, w - 20, 3, 1,
-                      active ? NAV_COLORS[i] : C_TRACK);
-      s.setTextColor(active ? C_TEXT : C_LABEL);
-      s.drawString(NAV_LABELS[i], x + w / 2, NAV_H / 2 + 2);
+      const int x = MARGIN + i * (SCR_W - MARGIN) / SCREEN_COUNT;
+      const int w = (i + 1) * (SCR_W - MARGIN) / SCREEN_COUNT - x;
+      const int cx = x + w / 2;
+      uiCard(c, x, 2, w, NAV_H - 8, 8, active);
+      const int y = 2 + (NAV_H - 8) / 2;
+      if (active) { // napis z kropką akcentu, wyśrodkowane razem
+        uiDot(c, cx - uiTextWidth(NAV_LABELS[i]) / 2 - 5, y, 3, C_ACCENT);
+        uiText(c, cx + 6, y, NAV_LABELS[i], C_TEXT, Align::Center);
+      } else {
+        uiText(c, cx, y, NAV_LABELS[i], C_LABEL, Align::Center);
+      }
     }
   });
 }
@@ -957,94 +969,95 @@ static uint8_t sliderXToLevel(int32_t x) {
 }
 
 static void drawSlider() {
-  drawBanded(0, SLIDER_Y, SCR_W, SLIDER_H, [&](LGFX_Sprite &s) {
+  drawBanded(0, SLIDER_Y, SCR_W, SLIDER_H, [&](Canvas &c) {
     const int cy = SLIDER_H / 2;
-    s.fillScreen(C_BG);
+    uiCard(c, MARGIN, 0, SCR_W - 2 * MARGIN, SLIDER_H, CARD_R);
+    uiText(c, 22, cy, "Jasnosc", C_LABEL);
 
-    s.setFont(&fonts::Font4);
-    s.setTextColor(C_LABEL);
-    s.setTextDatum(textdatum_t::middle_left);
-    s.drawString("Jasnosc", 20, cy);
-
-    // Gałka = poziom bazowy, wypełnienie = aktualna jasność (w trybie auto
-    // różni się od bazy o korektę z fotorezystora), napis = aktualna jasność
+    // Gałka = poziom bazowy, zapalone kropki = aktualna jasność (w trybie
+    // auto różni się od bazy o korektę z fotorezystora), napis = aktualna
+    // jasność
     auto levelX = [](int level) {
       return TRACK_X0 +
              (level - BRIGHT_MIN) * (TRACK_X1 - TRACK_X0) / (255 - BRIGHT_MIN);
     };
     const int fx = levelX(brightness), kx = levelX(baseLevel);
-    s.fillRoundRect(TRACK_X0, cy - 4, TRACK_X1 - TRACK_X0, 8, 4, C_TRACK);
-    if (fx > TRACK_X0)
-      s.fillRoundRect(TRACK_X0, cy - 4, fx - TRACK_X0, 8, 4, C_YELLOW);
-    s.fillCircle(kx, cy, KNOB_R, C_TEXT);
+    for (int x = TRACK_X0; x <= TRACK_X1; x += 6)
+      uiDot(c, x, cy, 2, x <= fx && brightness > 0 ? C_TEXT : C_OFF);
+    uiDot(c, kx, cy, KNOB_R, C_ACCENT);
+    uiDot(c, kx, cy, 2.5f, C_TEXT);
 
     char buf[8];
     snprintf(buf, sizeof(buf), "%d%%", (brightness * 100 + 127) / 255);
-    s.setTextColor(C_TEXT);
-    s.setTextDatum(textdatum_t::middle_right);
-    s.drawString(buf, AUTO_X - 10, cy);
+    uiDotText(c, AUTO_X - 14 - uiDotTextWidth(buf, 2), cy - 7, buf, 2, C_TEXT);
 
-    const int by = cy - AUTO_H / 2;
-    if (autoBright)
-      s.fillRoundRect(AUTO_X, by, AUTO_W, AUTO_H, 6, C_YELLOW);
-    else
-      s.drawRoundRect(AUTO_X, by, AUTO_W, AUTO_H, 6, C_LABEL);
-    s.setFont(&fonts::FreeSansBold9pt7b);
-    s.setTextColor(autoBright ? C_BG : C_LABEL);
-    s.setTextDatum(textdatum_t::middle_center);
-    s.drawString("Auto", AUTO_X + AUTO_W / 2, cy + 1);
+    const uint32_t ac = autoBright ? C_ACCENT : C_LABEL;
+    uiOutline(c, AUTO_X, cy - AUTO_H / 2, AUTO_W, AUTO_H, AUTO_H / 2,
+              autoBright ? C_ACCENT : C_DIM);
+    uiText(c, AUTO_X + 14, cy, "AUTO", ac);
+    uiDot(c, AUTO_X + AUTO_W - 16, cy, 3, autoBright ? C_ACCENT : C_OFF);
   });
 }
 
 // ---------------------------------------------------------------------------
 // Ekran startowy z listą kroków
 
-static constexpr int BOOT_LIST_Y = 128; // środek pierwszego wiersza
+static constexpr int BOOT_CARD_X = 14, BOOT_CARD_Y = 104;
+static constexpr int BOOT_CARD_W = SCR_W - 28, BOOT_CARD_H = 200;
 static constexpr int BOOT_LINE_H = 30;
 static constexpr int BOOT_MAX_LINES = 6;
 static int bootLines = 0;
-
-static int bootLineY(int i) { return BOOT_LIST_Y + i * BOOT_LINE_H; }
+static char bootText[48]; // opis ostatniego wiersza
 
 static void drawBootScreen() {
-  lcd.fillScreen(C_BG);
-  lcd.setTextDatum(textdatum_t::middle_center);
-  lcd.setFont(&fonts::FreeSansBold18pt7b);
-  lcd.setTextColor(C_TEXT, C_BG);
-  lcd.drawString("Stacja pogodowa", SCR_W / 2, 44);
-  lcd.setFont(&fonts::FreeSans9pt7b);
-  lcd.setTextColor(C_YELLOW, C_BG);
-  lcd.drawString("Uruchamianie - dotyk jeszcze nieaktywny", SCR_W / 2, 86);
+  drawBanded(0, 0, SCR_W, SCR_H, [](Canvas &c) {
+    uiDotText(c, 18, 24, "STACJA POGODOWA", 4, C_TEXT);
+    uiDot(c, 22, 76, 3.5f, C_ACCENT);
+    uiText(c, 36, 76, "Uruchamianie - dotyk jeszcze nieaktywny", C_TEXT);
+    uiCard(c, BOOT_CARD_X, BOOT_CARD_Y, BOOT_CARD_W, BOOT_CARD_H, CARD_R);
+  });
   bootLines = 0;
+}
+
+// Rysuje na karcie count wierszy od first; draw(c) - ich zawartość
+template <class F> static void drawBootRows(int first, int count, F &&draw) {
+  const int inset = 10; // wnętrze karty, bez rogów i krawędzi
+  const int top = inset + first * BOOT_LINE_H;
+  drawBanded(BOOT_CARD_X + inset, BOOT_CARD_Y + top, BOOT_CARD_W - 2 * inset,
+             count * BOOT_LINE_H, [&](Canvas &c) {
+               uiCard(c, -inset, -top, BOOT_CARD_W, BOOT_CARD_H, CARD_R);
+               draw(c);
+             });
 }
 
 void displayBootStep(const char *text) {
   if (bootLines >= BOOT_MAX_LINES) { // brak miejsca - przewiń listę od nowa
-    lcd.fillRect(0, bootLineY(0) - BOOT_LINE_H / 2, SCR_W,
-                 BOOT_MAX_LINES * BOOT_LINE_H, C_BG);
+    drawBootRows(0, BOOT_MAX_LINES, [](Canvas &) {});
     bootLines = 0;
   }
-  int y = bootLineY(bootLines++);
-  lcd.setFont(&fonts::FreeSans9pt7b);
-  lcd.setTextDatum(textdatum_t::middle_left);
-  lcd.setTextColor(C_TEXT, C_BG);
-  lcd.drawString(text, 30, y);
+  bootLines++;
+  strlcpy(bootText, text, sizeof(bootText));
   displayBootResult("...", BootState::Pending);
 }
 
 void displayBootResult(const char *result, BootState state) {
   if (bootLines == 0)
     return;
-  int y = bootLineY(bootLines - 1);
-  uint16_t c = state == BootState::Ok      ? C_GREEN
-               : state == BootState::Error ? C_RED
-                                           : C_LABEL;
-  lcd.fillRect(300, y - BOOT_LINE_H / 2 + 2, SCR_W - 300, BOOT_LINE_H - 4,
-               C_BG);
-  lcd.setFont(&fonts::FreeSans9pt7b);
-  lcd.setTextDatum(textdatum_t::middle_right);
-  lcd.setTextColor(c, C_BG);
-  lcd.drawString(result, SCR_W - 30, y);
+  drawBootRows(bootLines - 1, 1, [&](Canvas &c) {
+    const int y = BOOT_LINE_H / 2, right = BOOT_CARD_W - 28;
+    char num[4];
+    snprintf(num, sizeof(num), "%02d", bootLines);
+    uiText(c, 8, y, num, C_LABEL);
+    // Długi opis (np. SSID) jest ucinany, żeby nie nachodził na wynik
+    char text[sizeof(bootText)];
+    const int room = (right - uiTextWidth(result) - 32) / 8 - 1;
+    strlcpy(text, bootText, constrain(room + 1, 1, (int)sizeof(text)));
+    uiText(c, 32, y, text, C_TEXT);
+    const uint32_t color = state == BootState::Ok      ? C_TEXT
+                           : state == BootState::Error ? C_ACCENT
+                                                       : C_LABEL;
+    uiText(c, right, y, result, color, Align::Right);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1152,13 +1165,13 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
   lastTick = millis();
 
   if (fullRedraw) {
-    lcd.fillScreen(C_BG);
+    drawBackground();
     drawNav();
   }
 
   switch (screen) {
   case Screen::Main:
-    drawHeader("Stacja pogodowa", d);
+    drawHeader("STACJA POGODOWA", d);
     if (fullRedraw || dataChanged || stale != lastStale)
       drawMainTiles(d);
     drawFooter(d);
@@ -1174,7 +1187,7 @@ void displayUpdate(const SensorData &d, bool dataChanged) {
     break;
   }
   default:
-    drawHeader("Informacje", d);
+    drawHeader("INFORMACJE", d);
     if (fullRedraw || dataChanged)
       updateBatteryTrend();
     drawInfo(d);
